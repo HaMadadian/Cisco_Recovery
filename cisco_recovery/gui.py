@@ -12,9 +12,9 @@ from .orchestrator import RecoveryRequest, RecoveryWorkflow
 from .serial_io import find_new_serial_port, get_available_serial_ports
 from .switch_models import model_names
 
-DEFAULT_ENABLE_SECRET = "ChangeMe123!"
+DEFAULT_ENABLE_SECRET = "1111"
 DEFAULT_USERNAME = "admin"
-DEFAULT_USER_PASSWORD = "ChangeMe123!"
+DEFAULT_USER_PASSWORD = "1234"
 DEFAULT_HOSTNAME = "SW1"
 
 
