@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import threading
+from pathlib import Path
 from typing import Optional
 
 import flet as ft
@@ -44,6 +45,9 @@ class RecoveryApp:
         self.page.padding = 0
         self.page.theme_mode = ft.ThemeMode.LIGHT
         self.page.window.title = "Cisco Recovery"
+        self.page.window.icon = str(
+            Path(__file__).resolve().parent / "assets" / "cisco_recovery.ico"
+        )
         self.page.window.width = 980
         self.page.window.height = 760
         self.page.window.resizable = True

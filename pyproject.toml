@@ -23,6 +23,9 @@ py-modules = ["main"]
 [tool.setuptools.packages.find]
 include = ["cisco_recovery*"]
 
+[tool.setuptools.package-data]
+cisco_recovery = ["assets/*.ico"]
+
 [dependency-groups]
 dev = [
     "pytest>=7.4",
