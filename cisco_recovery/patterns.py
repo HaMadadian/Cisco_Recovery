@@ -7,6 +7,7 @@ message slightly differently, only this file needs to change.
 """
 
 ROMMON_PROMPT = r"switch\s*:\s*$"
+ROMMON_MORE = r"--\s*MORE\s*--"
 SETUP_DIALOG = r"initial configuration dialog\?\s*\[yes/no\]:"
 AUTOINSTALL_TERMINATE = r"terminate autoinstall\?\s*\[yes\]"
 USER_EXEC_PROMPT = r"\S+>\s*$"

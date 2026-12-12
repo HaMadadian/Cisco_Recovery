@@ -54,9 +54,22 @@ def test_wait_for_rommon_prompt_reconnects_after_serial_error(monkeypatch):
 
 
 def test_initialize_flash_sends_command(make_fake_conn):
-    conn = make_fake_conn(["switch: "])
+    conn = make_fake_conn(["Initializing Flash...\nswitch: "])
     steps.initialize_flash(conn, LOG)
     assert conn.sent == ["flash_init"]
+
+
+def test_initialize_flash_continues_past_rommon_pager(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "Initializing Flash...\n-- MORE --",
+            "mifs[5]: filesystem ready\nswitch: ",
+        ]
+    )
+
+    steps.initialize_flash(conn, LOG)
+
+    assert conn.sent == ["flash_init", " "]
 
 
 def test_list_flash_returns_output(make_fake_conn):
@@ -65,6 +78,21 @@ def test_list_flash_returns_output(make_fake_conn):
     result = steps.list_flash(conn, LOG)
     assert result == listing
     assert conn.sent == ["dir flash:"]
+
+
+def test_list_flash_continues_past_rommon_pager(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "first files\n-- MORE --",
+            "remaining files\nswitch: ",
+        ]
+    )
+
+    result = steps.list_flash(conn, LOG)
+
+    assert "first files" in result
+    assert "remaining files" in result
+    assert conn.sent == ["dir flash:", " "]
 
 
 def test_check_recovery_allowed_passes_on_normal_listing():

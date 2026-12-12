@@ -26,6 +26,27 @@ from .exceptions import (
 from .serial_io import SerialTimeoutError
 
 
+def _read_rommon_response(conn, log: logging.Logger, timeout: float) -> str:
+    deadline = time.monotonic() + timeout
+    pattern = f"({patterns.ROMMON_MORE})|({patterns.ROMMON_PROMPT})"
+    output = []
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SerialTimeoutError(
+                f"Timed out after {timeout}s waiting for the ROMMON prompt"
+            )
+
+        response = conn.read_until(pattern, timeout=remaining)
+        output.append(response)
+        if re.search(patterns.ROMMON_MORE, response, re.IGNORECASE):
+            log.info("ROMMON output paused at -- MORE --; sending space to continue.")
+            conn.send_raw(" ")
+            continue
+        return "".join(output)
+
+
 def wait_for_rommon_prompt(conn, log: logging.Logger, timeout: float = 120.0) -> None:
     """Wait for the ``switch:`` boot loader prompt that appears while
     the Mode button is held during power-on."""
@@ -83,14 +104,14 @@ def wait_for_rommon_prompt(conn, log: logging.Logger, timeout: float = 120.0) ->
 def initialize_flash(conn, log: logging.Logger) -> None:
     log.info("Initializing flash filesystem (flash_init)...")
     conn.send_line("flash_init")
-    conn.read_until(patterns.ROMMON_PROMPT, timeout=30.0)
+    _read_rommon_response(conn, log, timeout=30.0)
     log.info("Flash initialized.")
 
 
 def list_flash(conn, log: logging.Logger) -> str:
     log.info("Listing flash: contents (dir flash:)...")
     conn.send_line("dir flash:")
-    output = conn.read_until(patterns.ROMMON_PROMPT, timeout=20.0)
+    output = _read_rommon_response(conn, log, timeout=20.0)
     log.debug("flash listing:\n%s", output)
     return output
 
@@ -111,7 +132,7 @@ def check_recovery_allowed(flash_listing: str, log: logging.Logger) -> None:
 def rename_config_to_backup(conn, log: logging.Logger) -> None:
     log.info("Renaming flash:config.text -> flash:config.text.old...")
     conn.send_line("rename flash:config.text flash:config.text.old")
-    conn.read_until(patterns.ROMMON_PROMPT, timeout=20.0)
+    _read_rommon_response(conn, log, timeout=20.0)
     log.info("Startup-config hidden from the boot loader.")
 
 

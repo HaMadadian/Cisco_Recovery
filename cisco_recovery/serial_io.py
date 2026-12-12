@@ -91,7 +91,7 @@ class SerialConnection:
             raise RuntimeError("Serial port is not open")
         self._ser.write(text.encode("utf-8"))
         if self.on_data:
-            self.on_data(f">>> {text!r}")
+            self.on_data(f">>> {text}")
 
     def read_until(self, pattern: str, timeout: float = 60.0) -> str:
         """Read from the serial port until `pattern` (a regex) matches

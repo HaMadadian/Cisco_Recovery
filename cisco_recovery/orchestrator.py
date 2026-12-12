@@ -19,10 +19,11 @@ import serial
 from . import recovery_steps as steps
 from .exceptions import RecoveryError
 from .logger_setup import default_log_dir, rename_log_file, setup_logger
-from .serial_io import SerialConnection
+from .serial_io import SerialConnection, SerialTimeoutError
 
 ProgressCallback = Callable[[str], None]
 ConnectionFactory = Callable[[str], SerialConnection]
+SerialDataCallback = Callable[[str], None]
 ModelMatchCallback = Callable[[str], None]
 ModelMismatchCallback = Callable[[str, str], bool]
 
@@ -63,12 +64,14 @@ class RecoveryWorkflow:
         gui_log_callback: Optional[Callable[[str], None]] = None,
         on_model_match: Optional[ModelMatchCallback] = None,
         on_model_mismatch: Optional[ModelMismatchCallback] = None,
+        serial_data_callback: Optional[SerialDataCallback] = None,
     ):
         self.request = request
         self._connection_factory = connection_factory or _default_connection_factory
         self._on_prompt = on_prompt or (lambda msg: None)
         self._on_model_match = on_model_match or (lambda model: None)
         self._on_model_mismatch = on_model_mismatch
+        self._serial_data_callback = serial_data_callback
         self._log_dir = request.log_dir
         self.log: logging.Logger = setup_logger(
             model="temp",
@@ -79,6 +82,8 @@ class RecoveryWorkflow:
 
     def run(self) -> RecoveryResult:
         conn = self._connection_factory(self.request.port)
+        if self._serial_data_callback is not None and isinstance(conn, SerialConnection):
+            conn.on_data = self._serial_data_callback
         detected_model = detected_serial = ""
         try:
             conn.open()
@@ -158,6 +163,19 @@ class RecoveryWorkflow:
                 detected_model=detected_model,
                 detected_serial=detected_serial,
                 error=str(exc),
+            )
+        except SerialTimeoutError as exc:
+            message = (
+                f"Timed out waiting for a response from the switch on "
+                f"{self.request.port}: {exc}. Check the console connection and "
+                "confirm the switch is powered on."
+            )
+            self.log.error("Recovery failed: %s", message)
+            return RecoveryResult(
+                success=False,
+                detected_model=detected_model,
+                detected_serial=detected_serial,
+                error=message,
             )
         except serial.SerialException as exc:
             message = (

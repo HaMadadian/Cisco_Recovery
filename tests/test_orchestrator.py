@@ -4,6 +4,7 @@ import pytest
 import serial
 
 from cisco_recovery.orchestrator import RecoveryRequest, RecoveryWorkflow
+from cisco_recovery.serial_io import SerialTimeoutError
 from tests.conftest import FakeSerialConnection
 
 BOOT_UDI_LINE = (
@@ -138,6 +139,21 @@ def test_workflow_reports_serial_port_access_error(request_factory):
     assert "COM3" in result.error
     assert "Access is denied." in result.error
     assert "no other application is using the port" in result.error
+    assert conn.is_open is False
+
+
+def test_workflow_reports_response_timeout(request_factory):
+    conn = FakeSerialConnection(["switch: ", "no prompt received"])
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+    )
+
+    result = workflow.run()
+
+    assert result.success is False
+    assert "Timed out waiting for a response" in result.error
+    assert "COM3" in result.error
     assert conn.is_open is False
 
 

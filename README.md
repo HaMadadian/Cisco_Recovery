@@ -29,11 +29,13 @@ button — to the user, who is told exactly when to press and release it.
    startup-config, boots IOS, restores the config, sets the new
    hostname, `enable secret`, and local user, saves, and finally logs out and
    back in on the **same console session** to prove the new
-   credentials actually work — no SSH required.
-7. Every line sent and received, with a local-time timestamp, is shown
-   live in the GUI and written to the user's `Documents/Cisco Recovery`
-   folder in a log file named
-   `yyyymmdd-MODEL-SERIAL.log`.
+   credentials actually work — no SSH required. It also advances through
+   ROMMON `-- MORE --` pagination automatically.
+7. Workflow events with local-time timestamps are shown live and written
+   to the user's `Documents/Cisco Recovery` folder in a log file named
+   `yyyymmdd-MODEL-SERIAL.log`. The GUI also shows the live serial-console
+   transcript beside the workflow log; newly entered passwords are masked
+   in the transcript.
 
 ## Why there's no "reload" button option
 

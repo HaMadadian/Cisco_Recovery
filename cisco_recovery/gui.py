@@ -36,6 +36,10 @@ class RecoveryApp:
         self.status_text: Optional[ft.Text] = None
         self.prompt_text: Optional[ft.Text] = None
         self.log_view: Optional[ft.ListView] = None
+        self.console_view: Optional[ft.ListView] = None
+        self.console_text: Optional[ft.Text] = None
+        self._console_buffer = ""
+        self._console_secrets: list[str] = []
         self.model_dialog: Optional[ft.AlertDialog] = None
         self._model_decision = threading.Event()
         self._model_continue = False
@@ -66,6 +70,19 @@ class RecoveryApp:
             text_align=ft.TextAlign.CENTER,
         )
         self.log_view = ft.ListView(expand=True, spacing=4, padding=16)
+        self.console_text = ft.Text(
+            "",
+            size=12,
+            font_family="Consolas",
+            color=ft.Colors.GREEN_300,
+            selectable=True,
+        )
+        self.console_view = ft.ListView(
+            controls=[self.console_text],
+            expand=True,
+            auto_scroll=True,
+            padding=12,
+        )
 
         available_ports = get_available_serial_ports()
         self.port_dropdown = ft.Dropdown(
@@ -219,23 +236,77 @@ class RecoveryApp:
                         ft.Container(settings_card, expand=True),
                     ],
                 ),
-                ft.Container(
-                    bgcolor=ft.Colors.WHITE,
-                    border_radius=18,
-                    border=ft.Border.all(1, ft.Colors.BLUE_GREY_50),
+                ft.Column(
                     expand=True,
-                    content=ft.Column(
-                        expand=True,
-                        spacing=0,
-                        controls=[
-                            ft.Container(
-                                padding=ft.Padding.symmetric(horizontal=16, vertical=10),
-                                content=self.prompt_text,
-                            ),
-                            ft.Divider(height=1, color=ft.Colors.BLUE_GREY_50),
-                            self.log_view,
-                        ],
-                    ),
+                    spacing=8,
+                    controls=[
+                        ft.Container(
+                            bgcolor=ft.Colors.WHITE,
+                            border_radius=14,
+                            padding=12,
+                            content=self.prompt_text,
+                        ),
+                        ft.Row(
+                            expand=True,
+                            spacing=12,
+                            controls=[
+                                ft.Container(
+                                    bgcolor=ft.Colors.WHITE,
+                                    border_radius=18,
+                                    border=ft.Border.all(1, ft.Colors.BLUE_GREY_50),
+                                    expand=True,
+                                    content=ft.Column(
+                                        expand=True,
+                                        spacing=0,
+                                        controls=[
+                                            ft.Container(
+                                                padding=ft.Padding.symmetric(
+                                                    horizontal=16, vertical=12
+                                                ),
+                                                content=ft.Text(
+                                                    "Workflow log",
+                                                    size=15,
+                                                    weight=ft.FontWeight.W_700,
+                                                ),
+                                            ),
+                                            ft.Divider(
+                                                height=1,
+                                                color=ft.Colors.BLUE_GREY_50,
+                                            ),
+                                            self.log_view,
+                                        ],
+                                    ),
+                                ),
+                                ft.Container(
+                                    bgcolor=ft.Colors.BLUE_GREY_900,
+                                    border_radius=18,
+                                    expand=True,
+                                    content=ft.Column(
+                                        expand=True,
+                                        spacing=0,
+                                        controls=[
+                                            ft.Container(
+                                                padding=ft.Padding.symmetric(
+                                                    horizontal=16, vertical=12
+                                                ),
+                                                content=ft.Text(
+                                                    "Live serial console",
+                                                    size=15,
+                                                    weight=ft.FontWeight.W_700,
+                                                    color=ft.Colors.WHITE,
+                                                ),
+                                            ),
+                                            ft.Divider(
+                                                height=1,
+                                                color=ft.Colors.BLUE_GREY_700,
+                                            ),
+                                            self.console_view,
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        ),
+                    ],
                 ),
             ],
         )
@@ -326,6 +397,29 @@ class RecoveryApp:
                 self.log_view.controls.pop(0)
             self.log_view.update()
 
+    def _append_console(self, data: str) -> None:
+        if self.console_text is None:
+            return
+
+        data = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", data)
+        data = data.replace("\r\n", "\n").replace("\r", "\n")
+        if data.startswith(">>> "):
+            command = data[4:]
+            if self._console_buffer and not self._console_buffer.endswith("\n"):
+                self._console_buffer += "\n"
+            self._console_buffer += f">>> {command}"
+            if not self._console_buffer.endswith("\n"):
+                self._console_buffer += "\n"
+        else:
+            self._console_buffer += data
+
+        visible_text = self._console_buffer
+        for secret in sorted(self._console_secrets, key=len, reverse=True):
+            if secret:
+                visible_text = visible_text.replace(secret, "[redacted]")
+        self.console_text.value = visible_text
+        self.console_text.update()
+
     def _set_prompt(self, text: str) -> None:
         if self.prompt_text is not None:
             self.prompt_text.value = text
@@ -338,6 +432,9 @@ class RecoveryApp:
             self.start_button.disabled = True
         if self.log_view is not None:
             self.log_view.controls.clear()
+        self._console_buffer = ""
+        if self.console_text is not None:
+            self.console_text.value = ""
         self._set_status("Running...")
         self._set_prompt("")
         self.page.update()
@@ -352,6 +449,7 @@ class RecoveryApp:
             user_password=(self.password_field.value if self.password_field else ""),
             log_dir=default_log_dir(),
         )
+        self._console_secrets = [request.enable_secret, request.user_password]
 
         thread = threading.Thread(
             target=self._run_workflow,
@@ -407,6 +505,10 @@ class RecoveryApp:
                 model,
             ),
             on_model_mismatch=self._confirm_model_mismatch,
+            serial_data_callback=lambda data: self.page.run_thread(
+                self._append_console,
+                data,
+            ),
         )
         result = workflow.run()
         self.page.run_thread(self._finish_workflow, result)
