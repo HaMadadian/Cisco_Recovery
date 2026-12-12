@@ -70,7 +70,7 @@ class RecoveryApp:
             options=[ft.DropdownOption(key=port, text=port) for port in available_ports],
             editable=True,
             expand=True,
-            on_change=self._on_manual_port,
+            on_select=self._on_manual_port,
         )
         self.port_field = ft.TextField(
             label="Console port",
