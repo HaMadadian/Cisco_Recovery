@@ -1,0 +1,26 @@
+"""Regular expressions for the prompts and messages produced by the
+Cisco Catalyst 2960 / 2960-X / 2960-XR boot loader (ROMMON) and IOS
+during the password-recovery procedure.
+
+Kept in one module so that if a given switch's firmware phrases a
+message slightly differently, only this file needs to change.
+"""
+
+ROMMON_PROMPT = r"switch\s*:\s*$"
+SETUP_DIALOG = r"initial configuration dialog\?\s*\[yes/no\]:"
+AUTOINSTALL_TERMINATE = r"terminate autoinstall\?\s*\[yes\]"
+USER_EXEC_PROMPT = r"\S+>\s*$"
+PRIV_EXEC_PROMPT = r"\S+#\s*$"
+CONFIG_PROMPT = r"\S+\(config\)#\s*$"
+USERNAME_PROMPT = r"Username:\s*$"
+PASSWORD_PROMPT = r"Password:\s*$"
+OK_RESULT = r"\[OK\]"
+PID_LINE = r"PID:([\w-]+)"
+SERIAL_LINE = r"SN:(\w+)"
+CONFIG_NOT_PRESENT = r"startup-config is not present"
+RECOVERY_DISABLED = (
+    r"password[- ]recovery.*disabled"
+    r"|PASSWORD RECOVERY FUNCTIONALITY IS DISABLED"
+    r"|no service password-recovery"
+)
+FILE_NOT_FOUND = r"No such file|%Error"

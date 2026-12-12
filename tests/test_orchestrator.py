@@ -1,0 +1,198 @@
+from pathlib import Path
+
+import pytest
+
+from cisco_recovery.orchestrator import RecoveryRequest, RecoveryWorkflow
+from tests.conftest import FakeSerialConnection
+
+BOOT_UDI_LINE = (
+    "Best UDI [PID:WS-C2960X-48LPS-L,VID:V02,SN:FCW1928A7W2] identified\nSW1> "
+)
+
+
+def _full_success_script():
+    """Scripted responses for a complete, successful recovery run, in
+    the exact order RecoveryWorkflow.run() consumes them."""
+    return [
+        "switch: ",  # wait_for_rommon_prompt
+        "switch: ",  # initialize_flash
+        "config.text   vlan.dat\nswitch: ",  # list_flash
+        "switch: ",  # rename_config_to_backup
+        BOOT_UDI_LINE,  # boot_ios -> also feeds identify_switch
+        "SW1#",  # enter_privileged_mode
+        "SW1#",  # quiet_console_noise: terminal length 0
+        "SW1#",  # quiet_console_noise: terminal no monitor
+        "SW1#",  # restore_config_filename
+        "SW1#",  # load_saved_config
+        "SW1(config)#",  # configure terminal
+        "SW1(config)#",  # hostname
+        "SW1(config)#",  # enable secret
+        "SW1(config)#",  # username
+        "SW1#",  # end
+        "Building configuration...\n[OK]",  # save_config
+        "SW1>",  # verify_new_login: disable
+        "SW1>",  # verify_new_login: exit (no username prompt)
+        "SW1#",  # verify_new_login: final prompt
+    ]
+
+
+@pytest.fixture
+def request_factory(tmp_path: Path):
+    def _make(**overrides):
+        defaults = dict(
+            port="COM3",
+            model="WS-C2960X-48LPS-L",
+            enable_secret="enableSecret1",
+            username="admin",
+            user_password="userPass1",
+            log_dir=tmp_path,
+        )
+        defaults.update(overrides)
+        return RecoveryRequest(**defaults)
+
+    return _make
+
+
+def test_full_workflow_success(request_factory):
+    responses = _full_success_script()
+    conn = FakeSerialConnection(responses)
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+    )
+
+    result = workflow.run()
+
+    assert result.success is True
+    assert result.login_verified is True
+    assert result.detected_model == "WS-C2960X-48LPS-L"
+    assert result.detected_serial == "FCW1928A7W2"
+    assert conn.is_open is False  # closed in finally
+
+
+def test_workflow_reports_mode_button_prompts(request_factory):
+    responses = _full_success_script()
+    conn = FakeSerialConnection(responses)
+    prompts = []
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+        on_prompt=prompts.append,
+    )
+
+    workflow.run()
+
+    assert any("HOLD the Mode button" in p for p in prompts)
+    assert any("RELEASE the Mode button" in p for p in prompts)
+
+
+def test_workflow_stops_when_recovery_disabled(request_factory):
+    responses = [
+        "switch: ",  # wait_for_rommon_prompt
+        "switch: ",  # initialize_flash
+        "no service password-recovery\nswitch: ",  # list_flash -> triggers check
+    ]
+    conn = FakeSerialConnection(responses)
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+    )
+
+    result = workflow.run()
+
+    assert result.success is False
+    assert "password-recovery" in result.error.lower() or "recovery" in result.error.lower()
+    # Must not have attempted to rename/boot after detecting it's disabled.
+    assert "rename flash:config.text flash:config.text.old" not in conn.sent
+
+
+def test_workflow_fails_cleanly_on_boot_timeout(request_factory):
+    conn = FakeSerialConnection(["Switch> "])  # never shows 'switch:' prompt
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+    )
+
+    result = workflow.run()
+
+    assert result.success is False
+    assert result.error is not None
+    assert conn.is_open is False
+
+
+def test_workflow_writes_a_log_file(request_factory, tmp_path: Path):
+    responses = _full_success_script()
+    conn = FakeSerialConnection(responses)
+    workflow = RecoveryWorkflow(
+        request_factory(log_dir=tmp_path),
+        connection_factory=lambda port: conn,
+    )
+
+    workflow.run()
+
+    log_files = list(tmp_path.glob("*.log"))
+    assert len(log_files) == 1
+    assert "WS-C2960X-48LPS-L" in log_files[0].name
+
+
+def test_workflow_logs_model_mismatch_warning(request_factory, tmp_path: Path):
+    responses = _full_success_script()
+    conn = FakeSerialConnection(responses)
+    # Ask for a different model than what the switch reports in BOOT_UDI_LINE.
+    workflow = RecoveryWorkflow(
+        request_factory(model="WS-C2960X-24TS-L", log_dir=tmp_path),
+        connection_factory=lambda port: conn,
+    )
+
+    workflow.run()
+
+    log_files = list(tmp_path.glob("*.log"))
+    content = log_files[0].read_text(encoding="utf-8")
+    assert "does not match detected model" in content
+
+
+def test_workflow_reports_matching_model(request_factory):
+    conn = FakeSerialConnection(_full_success_script())
+    matches = []
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+        on_model_match=matches.append,
+    )
+
+    result = workflow.run()
+
+    assert result.success is True
+    assert matches == ["WS-C2960X-48LPS-L"]
+
+
+def test_workflow_stops_on_declined_model_mismatch(request_factory):
+    responses = _full_success_script()
+    conn = FakeSerialConnection(responses)
+    decisions = []
+    workflow = RecoveryWorkflow(
+        request_factory(model="WS-C2960X-24TS-L"),
+        connection_factory=lambda port: conn,
+        on_model_mismatch=lambda selected, detected: decisions.append((selected, detected)) or False,
+    )
+
+    result = workflow.run()
+
+    assert result.success is False
+    assert "stopped" in result.error.lower()
+    assert decisions == [("WS-C2960X-24TS-L", "WS-C2960X-48LPS-L")]
+    assert "enter privileged" not in " ".join(conn.sent)
+
+
+def test_workflow_continues_with_accepted_detected_model(request_factory):
+    conn = FakeSerialConnection(_full_success_script())
+    workflow = RecoveryWorkflow(
+        request_factory(model="WS-C2960X-24TS-L"),
+        connection_factory=lambda port: conn,
+        on_model_mismatch=lambda selected, detected: True,
+    )
+
+    result = workflow.run()
+
+    assert result.success is True
+    assert result.detected_model == "WS-C2960X-48LPS-L"

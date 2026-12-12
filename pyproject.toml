@@ -1,0 +1,27 @@
+[project]
+name = "cisco-recovery-tool"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = [
+    "flet>=0.28.3",
+    "pyserial>=3.5",
+]
+
+[project.scripts]
+cisco-recovery = "main:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["cisco_recovery*"]
+
+[dependency-groups]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+]

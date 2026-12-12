@@ -1,0 +1,11 @@
+[run]
+omit =
+    cisco_recovery/gui.py
+
+[report]
+# gui.py is intentionally excluded: it is a thin Tkinter shell with no
+# business logic (everything it calls into -- RecoveryWorkflow,
+# RecoveryRequest -- is covered by test_orchestrator.py). Testing it
+# would require a virtual display and would mostly verify Tkinter
+# itself, not this project's logic.
+show_missing = True
