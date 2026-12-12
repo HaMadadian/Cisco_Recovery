@@ -1,6 +1,9 @@
 [project]
 name = "cisco-recovery-tool"
 version = "0.1.0"
+authors = [
+    { name = "Hamed Madadian", email = "eng.madadian@gmail.com" },
+]
 requires-python = ">=3.9"
 dependencies = [
     "flet>=0.28.3",

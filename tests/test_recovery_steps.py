@@ -1,6 +1,7 @@
 import logging
 
 import pytest
+import serial
 
 from cisco_recovery import recovery_steps as steps
 from cisco_recovery.exceptions import (
@@ -8,6 +9,7 @@ from cisco_recovery.exceptions import (
     ConfigRestoreFailed,
     PasswordRecoveryDisabled,
 )
+from tests.conftest import FakeSerialConnection
 
 LOG = logging.getLogger("test")
 
@@ -22,6 +24,33 @@ def test_wait_for_rommon_prompt_timeout_raises(make_fake_conn):
     conn = make_fake_conn(["Switch> "])  # wrong prompt
     with pytest.raises(BootPromptTimeout):
         steps.wait_for_rommon_prompt(conn, LOG, timeout=1.0)
+
+
+def test_wait_for_rommon_prompt_reconnects_after_serial_error(monkeypatch):
+    class InterruptedConnection(FakeSerialConnection):
+        def __init__(self):
+            super().__init__(["switch: "])
+            self.interrupt_once = True
+            self.open_count = 0
+
+        def open(self):
+            self.open_count += 1
+            super().open()
+
+        def read_until(self, pattern, timeout=60.0):
+            if self.interrupt_once:
+                self.interrupt_once = False
+                raise serial.SerialException("ClearCommError failed")
+            return super().read_until(pattern, timeout)
+
+    conn = InterruptedConnection()
+    conn.open()
+    monkeypatch.setattr(steps.time, "sleep", lambda delay: None)
+
+    steps.wait_for_rommon_prompt(conn, LOG, timeout=1.0)
+
+    assert conn.open_count == 2
+    assert conn.is_open is True
 
 
 def test_initialize_flash_sends_command(make_fake_conn):

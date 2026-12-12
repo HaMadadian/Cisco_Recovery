@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Tuple
+
+import serial
 
 from . import patterns
 from .exceptions import (
@@ -27,13 +30,53 @@ def wait_for_rommon_prompt(conn, log: logging.Logger, timeout: float = 120.0) ->
     """Wait for the ``switch:`` boot loader prompt that appears while
     the Mode button is held during power-on."""
     log.info("Waiting for the ROMMON 'switch:' prompt (hold Mode now)...")
-    try:
-        conn.read_until(patterns.ROMMON_PROMPT, timeout=timeout)
-    except SerialTimeoutError as exc:
-        raise BootPromptTimeout(
-            "Did not see the 'switch:' prompt. Was Mode held early enough, "
-            "and is the console cable connected before power-on?"
-        ) from exc
+    deadline = time.monotonic() + timeout
+    reconnect_needed = False
+    last_serial_error = None
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            message = (
+                "Did not see the 'switch:' prompt. Was Mode held early enough, "
+                "and is the console cable connected before power-on?"
+            )
+            if last_serial_error is not None:
+                message += f" Last serial error: {last_serial_error}"
+            raise BootPromptTimeout(message) from last_serial_error
+
+        if reconnect_needed:
+            try:
+                conn.close()
+            except serial.SerialException as exc:
+                log.warning("Error closing the interrupted serial connection: %s", exc)
+
+            time.sleep(min(1.0, remaining))
+            try:
+                conn.open()
+                reconnect_needed = False
+                log.info("Serial connection restored.")
+            except serial.SerialException as exc:
+                last_serial_error = exc
+                log.warning("Could not reopen serial connection; retrying: %s", exc)
+                continue
+
+        try:
+            conn.read_until(patterns.ROMMON_PROMPT, timeout=remaining)
+            break
+        except SerialTimeoutError as exc:
+            raise BootPromptTimeout(
+                "Did not see the 'switch:' prompt. Was Mode held early enough, "
+                "and is the console cable connected before power-on?"
+            ) from exc
+        except serial.SerialException as exc:
+            last_serial_error = exc
+            reconnect_needed = True
+            log.warning(
+                "Serial connection interrupted while waiting for ROMMON; reconnecting: %s",
+                exc,
+            )
+
     log.info("ROMMON prompt detected.")
 
 

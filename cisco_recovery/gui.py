@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import re
 import threading
-from pathlib import Path
 from typing import Optional
 
 import flet as ft
 
 from .orchestrator import RecoveryRequest, RecoveryWorkflow
+from .logger_setup import default_log_dir
 from .serial_io import find_new_serial_port, get_available_serial_ports
 from .switch_models import model_names
 
@@ -346,7 +346,7 @@ class RecoveryApp:
             enable_secret=(self.enable_field.value if self.enable_field else "").strip(),
             username=(self.username_field.value if self.username_field else "").strip(),
             user_password=(self.password_field.value if self.password_field else ""),
-            log_dir=Path("logs"),
+            log_dir=default_log_dir(),
         )
 
         thread = threading.Thread(
@@ -469,7 +469,12 @@ class RecoveryApp:
             self._set_status("Recovery complete")
             self._set_prompt("Recovery completed and the new login was verified.")
         else:
-            self._set_status("Recovery stopped")
+            status = (
+                "Recovery stopped"
+                if (result.error or "").startswith("Recovery stopped:")
+                else "Recovery failed"
+            )
+            self._set_status(status)
             self._set_prompt("")
             self._append_log(f"FAILED: {result.error or 'login verification did not succeed.'}")
         self.page.update()

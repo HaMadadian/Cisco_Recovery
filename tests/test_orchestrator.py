@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+import serial
 
 from cisco_recovery.orchestrator import RecoveryRequest, RecoveryWorkflow
 from tests.conftest import FakeSerialConnection
@@ -120,6 +121,26 @@ def test_workflow_fails_cleanly_on_boot_timeout(request_factory):
     assert conn.is_open is False
 
 
+def test_workflow_reports_serial_port_access_error(request_factory):
+    class FailingOpenConnection(FakeSerialConnection):
+        def open(self):
+            raise serial.SerialException("Access is denied.")
+
+    conn = FailingOpenConnection()
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+    )
+
+    result = workflow.run()
+
+    assert result.success is False
+    assert "COM3" in result.error
+    assert "Access is denied." in result.error
+    assert "no other application is using the port" in result.error
+    assert conn.is_open is False
+
+
 def test_workflow_writes_a_log_file(request_factory, tmp_path: Path):
     responses = _full_success_script()
     conn = FakeSerialConnection(responses)
@@ -133,6 +154,10 @@ def test_workflow_writes_a_log_file(request_factory, tmp_path: Path):
     log_files = list(tmp_path.glob("*.log"))
     assert len(log_files) == 1
     assert "WS-C2960X-48LPS-L" in log_files[0].name
+    assert "FCW1928A7W2" in log_files[0].name
+    content = log_files[0].read_text(encoding="utf-8")
+    assert "Serial port COM3 opened." in content
+    assert "Detected switch PID=WS-C2960X-48LPS-L" in content
 
 
 def test_workflow_logs_model_mismatch_warning(request_factory, tmp_path: Path):

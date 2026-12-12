@@ -5,6 +5,9 @@ procedure for Cisco Catalyst 2960-family switches, leaving only the
 one step that cannot be automated — physically holding the Mode
 button — to the user, who is told exactly when to press and release it.
 
+**Author:** Hamed Madadian  
+**Email:** [eng.madadian@gmail.com](mailto:eng.madadian@gmail.com)
+
 ## What it does
 
 1. Launch the Flet GUI, connect the console cable, and use **Detect connected
@@ -12,10 +15,12 @@ button — to the user, who is told exactly when to press and release it.
    one manually from the available-port dropdown.
 2. Pick the switch model, set the hostname, and enter the new credentials
    (editable defaults are provided).
-3. You press **Start recovery**. The GUI tells you: *"Press and HOLD
-   the Mode button, then power on the switch."*
+3. You press **Start recovery**. The GUI asks you to turn off the switch,
+   press and hold the Mode button, then power it on.
 4. As soon as the tool detects the `switch:` boot-loader prompt on the
-   console, it tells you: *"RELEASE the Mode button now."*
+   console, it tells you to release the Mode button. If serial communication
+   is interrupted during power cycling, it attempts to reconnect while
+   continuing to wait for the prompt.
 5. After IOS boots, the tool compares the selected model with the PID reported
    by the switch. A match is shown in the GUI and recovery continues; a mismatch
    asks whether to continue with the detected model or stop.
@@ -26,7 +31,8 @@ button — to the user, who is told exactly when to press and release it.
    back in on the **same console session** to prove the new
    credentials actually work — no SSH required.
 7. Every line sent and received, with a local-time timestamp, is shown
-   live in the GUI and written to a log file named
+   live in the GUI and written to the user's `Documents/Cisco Recovery`
+   folder in a log file named
    `yyyymmdd-MODEL-SERIAL.log`.
 
 ## Why there's no "reload" button option

@@ -2,7 +2,12 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-from cisco_recovery.logger_setup import build_log_filename, setup_logger
+from cisco_recovery.logger_setup import (
+    build_log_filename,
+    default_log_dir,
+    rename_log_file,
+    setup_logger,
+)
 
 
 def test_build_log_filename_format():
@@ -58,3 +63,31 @@ def test_setup_logger_does_not_duplicate_handlers_on_second_call(tmp_path: Path)
     logger2 = setup_logger(model="M", serial_number="S", log_dir=tmp_path)
     assert logger1 is logger2
     assert len(logger2.handlers) == handler_count_1
+
+
+def test_default_log_dir_uses_documents_and_is_created(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    log_dir = default_log_dir()
+
+    setup_logger(model="M", serial_number="S", log_dir=log_dir)
+
+    assert log_dir == tmp_path / "Documents" / "Cisco Recovery"
+    assert log_dir.is_dir()
+
+
+def test_rename_log_file_appends_without_overwriting_existing_log(tmp_path: Path):
+    logger = setup_logger(model="temp", serial_number="run-1", log_dir=tmp_path)
+    logger.info("early workflow entry")
+    temporary_path = next(tmp_path.glob("*.log"))
+    final_path = tmp_path / build_log_filename("MODEL", "SERIAL")
+    final_path.write_text("previous run\n", encoding="utf-8")
+
+    renamed_path = rename_log_file(logger, "MODEL", "SERIAL", tmp_path)
+    logger.info("later workflow entry")
+
+    content = final_path.read_text(encoding="utf-8")
+    assert renamed_path == final_path
+    assert "previous run" in content
+    assert "early workflow entry" in content
+    assert "later workflow entry" in content
+    assert not temporary_path.exists()

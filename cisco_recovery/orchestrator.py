@@ -12,10 +12,13 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+from uuid import uuid4
+
+import serial
 
 from . import recovery_steps as steps
 from .exceptions import RecoveryError
-from .logger_setup import setup_logger
+from .logger_setup import default_log_dir, rename_log_file, setup_logger
 from .serial_io import SerialConnection
 
 ProgressCallback = Callable[[str], None]
@@ -33,7 +36,7 @@ class RecoveryRequest:
     user_password: str
     hostname: str = "SW1"
     serial_number: str = ""
-    log_dir: Path = field(default_factory=lambda: Path("logs"))
+    log_dir: Path = field(default_factory=default_log_dir)
 
 
 @dataclass
@@ -66,9 +69,10 @@ class RecoveryWorkflow:
         self._on_prompt = on_prompt or (lambda msg: None)
         self._on_model_match = on_model_match or (lambda model: None)
         self._on_model_mismatch = on_model_mismatch
+        self._log_dir = request.log_dir
         self.log: logging.Logger = setup_logger(
-            model=request.model,
-            serial_number=request.serial_number or "UNKNOWN",
+            model="temp",
+            serial_number=uuid4().hex,
             log_dir=request.log_dir,
             gui_callback=gui_log_callback,
         )
@@ -80,7 +84,7 @@ class RecoveryWorkflow:
             conn.open()
             self.log.info("Serial port %s opened.", self.request.port)
 
-            self._on_prompt("Press and HOLD the Mode button, then power on the switch.")
+            self._on_prompt("Turn off the switch, then press and HOLD the Mode button, then power on the switch.")
             steps.wait_for_rommon_prompt(conn, self.log)
             self._on_prompt("Boot loader detected. RELEASE the Mode button now.")
 
@@ -91,6 +95,13 @@ class RecoveryWorkflow:
             steps.rename_config_to_backup(conn, self.log)
             boot_output = steps.boot_ios(conn, self.log)
             detected_model, detected_serial = steps.identify_switch(boot_output, self.log)
+            final_model = detected_model or self.request.model
+            final_serial = detected_serial or self.request.serial_number or "UNKNOWN"
+            try:
+                rename_log_file(self.log, final_model, final_serial, self._log_dir)
+            except OSError as exc:
+                self.log.error("Could not rename temporary log file: %s", exc)
+
             if detected_model:
                 if detected_model == self.request.model:
                     self.log.info("Selected model matches the detected model: %s", detected_model)
@@ -148,9 +159,25 @@ class RecoveryWorkflow:
                 detected_serial=detected_serial,
                 error=str(exc),
             )
+        except serial.SerialException as exc:
+            message = (
+                f"Serial communication failed on {self.request.port}: {exc}. "
+                "Check that this is the console cable's port, the switch is powered, "
+                "and no other application is using the port."
+            )
+            self.log.error("Recovery failed: %s", message)
+            return RecoveryResult(
+                success=False,
+                detected_model=detected_model,
+                detected_serial=detected_serial,
+                error=message,
+            )
         finally:
-            conn.close()
-            self.log.info("Serial port closed.")
+            try:
+                conn.close()
+                self.log.info("Serial port closed.")
+            except serial.SerialException as exc:
+                self.log.error("Failed to close serial port %s: %s", self.request.port, exc)
 
     def _warn_on_model_mismatch(self, detected_model: str) -> None:
         if detected_model and self.request.model and detected_model != self.request.model:
