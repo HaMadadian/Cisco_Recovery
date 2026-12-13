@@ -21,6 +21,7 @@ def _full_success_script():
         "config.text   vlan.dat\nswitch: ",  # list_flash
         "switch: ",  # rename_config_to_backup
         BOOT_UDI_LINE,  # boot_ios -> also feeds identify_switch
+        "SW1>",  # confirm_user_exec_prompt
         "SW1#",  # enter_privileged_mode
         "SW1#",  # quiet_console_noise: terminal length 0
         "SW1#",  # quiet_console_noise: terminal no monitor
@@ -44,13 +45,23 @@ def _full_success_script():
             "username admin privilege 15 secret 5 $HASH\n"
             "SW1#"
         ),  # verify startup config
-        "SW1>",  # verify_new_login: disable
-        "Username: ",  # verify_new_login: exit
-        "Password: ",  # verify_new_login: username
-        "SW1#",  # verify_new_login: user password
-        "SW1>",  # verify_new_login: disable
-        "Password: ",  # verify_new_login: enable
-        "SW1#",  # verify_new_login: enable secret
+        "SW1>",  # verify enable: disable
+        "Password: ",  # verify enable: enable
+        "SW1#",  # verify enable: secret accepted
+        "line con 0\n no login\nSW1#",  # read original console login setting
+        "SW1(config)#",  # configure temporary login local
+        "SW1(config-line)#",  # enter console line
+        "SW1(config-line)#",  # no login
+        "SW1(config-line)#",  # login local
+        "SW1#",  # return to privileged mode
+        "SW1>",  # verify user: disable
+        "Username: ",  # verify user: exit
+        "Password: ",  # verify user: username
+        "SW1#",  # verify user: password accepted
+        "SW1(config)#",  # restore original console login setting
+        "SW1(config-line)#",
+        "SW1(config-line)#",
+        "SW1#",  # return to privileged mode
     ]
 
 
@@ -86,9 +97,29 @@ def test_full_workflow_success(request_factory):
     assert result.configuration_verified is True
     assert result.user_password_verified is True
     assert result.enable_secret_verified is True
+    assert result.console_login_restored is True
     assert result.detected_model == "WS-C2960X-48LPS-L"
     assert result.detected_serial == "FCW1928A7W2"
     assert conn.is_open is False  # closed in finally
+
+
+def test_workflow_does_not_claim_success_without_user_login_prompt(request_factory):
+    responses = _full_success_script()
+    responses[22] = "SW1#"  # Console-line configuration could not be read.
+    conn = FakeSerialConnection(responses)
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+    )
+
+    result = workflow.run()
+
+    assert result.success is False
+    assert result.configuration_verified is True
+    assert result.user_password_verified is False
+    assert result.enable_secret_verified is True
+    assert "local username/password authentication" in result.error
+    assert "login local" not in conn.sent
 
 
 def test_workflow_reports_mode_button_prompts(request_factory):

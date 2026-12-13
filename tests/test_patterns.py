@@ -25,6 +25,15 @@ def test_user_and_priv_exec_prompts():
 
 def test_config_prompt_matches():
     assert re.search(patterns.CONFIG_PROMPT, "SW1(config)#")
+    assert re.search(
+        patterns.CONFIG_PROMPT,
+        "SW1(config)#\r\n%PNP-6-PNP_DISCOVERY_STOPPED: discovery stopped",
+    )
+    assert re.search(
+        patterns.PRIV_EXEC_PROMPT,
+        "SW1#\r\n%SYS-5-CONFIG_I: Configured from console",
+    )
+    assert not re.search(patterns.CONFIG_PROMPT, "prefixSW1(config)#trailing")
 
 
 def test_username_and_password_prompts():

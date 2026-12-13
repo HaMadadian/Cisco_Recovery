@@ -14,7 +14,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 import serial
 
@@ -31,6 +31,7 @@ from .serial_io import SerialConnection, SerialTimeoutError
 class CredentialVerification:
     user_password_verified: bool
     enable_secret_verified: bool
+    console_login_restored: bool = True
 
 
 def _read_rommon_response(conn, log: logging.Logger, timeout: float) -> str:
@@ -150,23 +151,73 @@ def rename_config_to_backup(conn, log: logging.Logger) -> None:
     log.info("Startup-config hidden from the boot loader.")
 
 
-def boot_ios(conn, log: logging.Logger, timeout: float = 300.0) -> None:
+def boot_ios(conn, log: logging.Logger, timeout: float = 300.0) -> str:
     log.info("Booting IOS (boot)...")
     conn.send_line("boot")
-    output = _read_boot_output(
+    return _wait_for_ios_user_exec(conn, log, timeout=timeout)
+
+
+def confirm_user_exec_prompt(conn, log: logging.Logger, timeout: float = 15.0) -> str:
+    """Refresh and confirm the IOS prompt before sending an EXEC command."""
+    log.info("Confirming the IOS user EXEC prompt before sending 'enable'.")
+    return _wait_for_ios_user_exec(
         conn,
-        f"({patterns.SETUP_DIALOG})|({patterns.USER_EXEC_PROMPT})",
         log,
         timeout=timeout,
+        press_enter=True,
     )
-    if re.search(patterns.SETUP_DIALOG, output):
-        log.info("Setup dialog detected; declining it.")
-        conn.send_line("no")
-        output += _read_boot_output(
-            conn, patterns.USER_EXEC_PROMPT, log, timeout=60.0
+
+
+def _wait_for_ios_user_exec(
+    conn,
+    log: logging.Logger,
+    timeout: float,
+    press_enter: bool = False,
+) -> str:
+    log.info("Waiting for the IOS user EXEC prompt or initial setup dialog.")
+    if press_enter:
+        conn.send_raw("\r")
+
+    output = []
+    setup_dialog_attempts = 0
+    return_prompt_attempts = 0
+    target_pattern = (
+        f"({patterns.SETUP_DIALOG})|({patterns.USER_EXEC_PROMPT})"
+        f"|({patterns.RETURN_TO_START_PROMPT})"
+    )
+    while True:
+        response = _read_boot_output(
+            conn,
+            target_pattern,
+            log,
+            timeout=timeout,
         )
-    log.info("Switch booted to user EXEC mode.")
-    return output
+        output.append(response)
+        if re.search(patterns.SETUP_DIALOG, response, re.IGNORECASE):
+            setup_dialog_attempts += 1
+            if setup_dialog_attempts > 3:
+                raise SerialTimeoutError(
+                    "The IOS initial configuration dialog continued after three 'no' responses"
+                )
+            log.info(
+                "Initial configuration dialog detected; sending 'no' "
+                "(attempt %d of 3).",
+                setup_dialog_attempts,
+            )
+            conn.send_line("no")
+            log.info("Waiting for the IOS user EXEC prompt after declining setup.")
+            continue
+        if re.search(patterns.RETURN_TO_START_PROMPT, response, re.IGNORECASE):
+            return_prompt_attempts += 1
+            if return_prompt_attempts > 3:
+                raise SerialTimeoutError(
+                    "IOS continued to request Enter instead of showing the user EXEC prompt"
+                )
+            log.info("IOS requested Enter to continue; sending Enter.")
+            conn.send_raw("\r")
+            continue
+        log.info("IOS user EXEC prompt detected.")
+        return "".join(output)
 
 
 def _read_boot_output(
@@ -187,6 +238,8 @@ def _read_boot_output(
             _reconnect_serial_connection(conn, log, deadline, "IOS boot", exc)
             continue
         output.append(response)
+        if re.search(target_pattern, response, re.IGNORECASE):
+            return "".join(output)
         if re.search(patterns.BOOT_CONTINUE_PROMPT, response, re.IGNORECASE):
             log.info("Boot output paused; sending Enter to continue.")
             while True:
@@ -238,8 +291,11 @@ def enter_privileged_mode(conn, log: logging.Logger, enable_password: str = "") 
         f"({patterns.PASSWORD_PROMPT})|({patterns.PRIV_EXEC_PROMPT})", timeout=10.0
     )
     if re.search(patterns.PASSWORD_PROMPT, output):
+        log.info("Enable password prompt detected; sending the supplied response.")
         conn.send_line(enable_password)
         conn.read_until(patterns.PRIV_EXEC_PROMPT, timeout=10.0)
+    else:
+        log.info("Enable command did not require a password.")
     log.info("Now in privileged EXEC mode.")
 
 
@@ -366,8 +422,35 @@ def verify_saved_configuration(
     log.info("Checking requested settings in running and startup configuration...")
     for config_name, command in configs:
         output = _read_config_summary(conn, command)
+        missing_settings = [
+            setting for setting, pattern in expected if not pattern.search(output)
+        ]
+        if missing_settings:
+            log.warning(
+                "The %s configuration response did not include %s; retrying the read.",
+                config_name,
+                ", ".join(missing_settings),
+            )
+            output = _read_config_summary(conn, command)
+
         for setting, pattern in expected:
-            if pattern.search(output):
+            present = bool(pattern.search(output))
+            if (
+                not present
+                and config_name == "running"
+                and setting == "hostname"
+            ):
+                prompt = re.compile(
+                    rf"(?m)^\s*{re.escape(hostname)}#(?=[ \t]|\r?$)"
+                )
+                present = bool(prompt.search(output))
+                if present:
+                    log.info(
+                        "Active hostname '%s' is confirmed by the running EXEC prompt.",
+                        hostname,
+                    )
+
+            if present:
                 log.info("%s is present in %s configuration.", setting, config_name)
             else:
                 log.error("%s was not found in %s configuration.", setting, config_name)
@@ -391,15 +474,125 @@ def identify_switch(boot_output: str, log: logging.Logger) -> Tuple[str, str]:
     return model, serial_number
 
 
-def verify_new_login(
+def _read_console_login_command(conn, log: logging.Logger) -> Optional[str]:
+    log.info("Reading console-line settings from the running configuration...")
+    output = _read_config_summary(conn, "show running-config")
+    in_console_section = False
+    section_found = False
+    for line in output.splitlines():
+        stripped = line.strip()
+        if re.fullmatch(r"line\s+(?:con|console)\s+0", stripped, re.IGNORECASE):
+            in_console_section = True
+            section_found = True
+            continue
+        if not in_console_section:
+            continue
+        if stripped == "!" or re.match(r"line\s+", stripped, re.IGNORECASE):
+            break
+        if re.fullmatch(r"(?:no\s+)?login(?:\s+.*)?", stripped, re.IGNORECASE):
+            log.info("Console-line login directive found.")
+            return stripped
+    if section_found:
+        log.info("Console line has no explicit login directive; treating it as no login.")
+        return "no login"
+    log.warning("Could not read the console-line configuration; not changing it.")
+    return None
+
+
+def _set_console_login_command(conn, login_command: str) -> None:
+    conn.send_line("configure terminal")
+    conn.read_until(patterns.CONFIG_PROMPT, timeout=30.0)
+    conn.send_line("line console 0")
+    conn.read_until(patterns.CONFIG_LINE_PROMPT, timeout=30.0)
+    conn.send_line("no login")
+    conn.read_until(patterns.CONFIG_LINE_PROMPT, timeout=30.0)
+    if login_command.lower() != "no login":
+        conn.send_line(login_command)
+        conn.read_until(patterns.CONFIG_LINE_PROMPT, timeout=30.0)
+    conn.send_line("end")
+    conn.read_until(patterns.PRIV_EXEC_PROMPT, timeout=10.0)
+
+
+def _verify_enable_secret(
+    conn,
+    log: logging.Logger,
+    enable_secret: str,
+) -> bool:
+    log.info("Verifying the enable secret from user EXEC mode...")
+    try:
+        conn.send_line("disable")
+        conn.read_until(patterns.USER_EXEC_PROMPT, timeout=10.0)
+        conn.send_line("enable")
+        output = conn.read_until(
+            f"({patterns.PASSWORD_PROMPT})|({patterns.PRIV_EXEC_PROMPT})",
+            timeout=10.0,
+        )
+    except SerialTimeoutError as exc:
+        log.warning("Could not reach the enable-secret prompt: %s", exc)
+        return False
+
+    if not re.search(patterns.PASSWORD_PROMPT, output):
+        log.warning("The switch did not request the enable secret.")
+        return False
+
+    conn.send_line(enable_secret)
+    try:
+        output = conn.read_until(
+            f"({patterns.PRIV_EXEC_PROMPT})|({patterns.USER_EXEC_PROMPT})",
+            timeout=15.0,
+        )
+    except SerialTimeoutError as exc:
+        log.warning("The switch did not accept the enable secret: %s", exc)
+        return False
+
+    success = bool(re.search(patterns.PRIV_EXEC_PROMPT, output))
+    if success:
+        log.info("Enable-secret authentication succeeded.")
+    else:
+        log.warning("The switch rejected the enable secret.")
+    return success
+
+
+def _enter_privileged_with_secret(
+    conn,
+    log: logging.Logger,
+    enable_secret: str,
+) -> bool:
+    conn.send_line("enable")
+    try:
+        output = conn.read_until(
+            f"({patterns.PASSWORD_PROMPT})|({patterns.PRIV_EXEC_PROMPT})"
+            f"|({patterns.USER_EXEC_PROMPT})",
+            timeout=10.0,
+        )
+    except SerialTimeoutError as exc:
+        log.warning("Could not return to privileged EXEC mode: %s", exc)
+        return False
+
+    if re.search(patterns.PRIV_EXEC_PROMPT, output):
+        return True
+    if not re.search(patterns.PASSWORD_PROMPT, output):
+        return False
+
+    conn.send_line(enable_secret)
+    try:
+        output = conn.read_until(
+            f"({patterns.PRIV_EXEC_PROMPT})|({patterns.USER_EXEC_PROMPT})",
+            timeout=15.0,
+        )
+    except SerialTimeoutError as exc:
+        log.warning("Could not return to privileged EXEC mode: %s", exc)
+        return False
+    return bool(re.search(patterns.PRIV_EXEC_PROMPT, output))
+
+
+def _verify_user_password(
     conn,
     log: logging.Logger,
     username: str,
     user_password: str,
     enable_secret: str,
-) -> CredentialVerification:
-    """Test local-user and enable-secret authentication without changing line settings."""
-    log.info("Verifying the local username and password on the console...")
+) -> Tuple[bool, bool]:
     try:
         conn.send_line("disable")
         conn.read_until(patterns.USER_EXEC_PROMPT, timeout=10.0)
@@ -410,22 +603,31 @@ def verify_new_login(
             timeout=15.0,
         )
     except SerialTimeoutError as exc:
-        log.warning("Could not reach a fresh console prompt to verify login: %s", exc)
-        return CredentialVerification(False, False)
+        log.warning("Could not reach a fresh console login prompt: %s", exc)
+        return False, False
 
     if re.search(patterns.RETURN_TO_START_PROMPT, output, re.IGNORECASE):
-        conn.send_raw("\r")
-        try:
-            output = conn.read_until(
-                f"({patterns.USERNAME_PROMPT})|({patterns.USER_EXEC_PROMPT})"
-                f"|({patterns.PRIV_EXEC_PROMPT})",
-                timeout=15.0,
+        prompt_pattern = (
+            f"({patterns.USERNAME_PROMPT})|({patterns.USER_EXEC_PROMPT})"
+            f"|({patterns.PRIV_EXEC_PROMPT})"
+        )
+        for attempt in range(1, 4):
+            log.info(
+                "Console requested Return; sending Enter (attempt %d of 3)...",
+                attempt,
             )
-        except SerialTimeoutError as exc:
-            log.warning("No console login prompt appeared after Enter: %s", exc)
-            return CredentialVerification(False, False)
+            conn.send_raw("\r")
+            try:
+                output = conn.read_until(prompt_pattern, timeout=5.0)
+                break
+            except SerialTimeoutError as exc:
+                if attempt == 3:
+                    log.warning(
+                        "No console login prompt appeared after three Enter attempts: %s",
+                        exc,
+                    )
+                    return False, False
 
-    user_password_verified = False
     if re.search(patterns.USERNAME_PROMPT, output):
         conn.send_line(username)
         try:
@@ -435,11 +637,11 @@ def verify_new_login(
             )
         except SerialTimeoutError as exc:
             log.warning("No password prompt appeared for the new username: %s", exc)
-            return CredentialVerification(False, False)
+            return False, False
 
         if re.search(patterns.USERNAME_PROMPT, output):
             log.warning("The switch did not accept the new username.")
-            return CredentialVerification(False, False)
+            return False, False
 
         conn.send_line(user_password)
         try:
@@ -450,66 +652,117 @@ def verify_new_login(
             )
         except SerialTimeoutError as exc:
             log.warning("Could not verify the new user password: %s", exc)
-            return CredentialVerification(False, False)
+            return False, False
 
         if re.search(patterns.USERNAME_PROMPT, output):
             log.warning("The switch rejected the new user password.")
-            return CredentialVerification(False, False)
-        user_password_verified = bool(
-            re.search(patterns.PRIV_EXEC_PROMPT, output)
-            or re.search(patterns.USER_EXEC_PROMPT, output)
-        )
-        current_prompt = "privileged" if re.search(patterns.PRIV_EXEC_PROMPT, output) else "user"
+            return False, False
+        if re.search(patterns.PRIV_EXEC_PROMPT, output):
+            log.info("Local username/password authentication succeeded.")
+            return True, True
+        if re.search(patterns.USER_EXEC_PROMPT, output):
+            log.info("Local username/password authentication succeeded.")
+            return True, _enter_privileged_with_secret(conn, log, enable_secret)
+        return False, False
     elif re.search(patterns.USER_EXEC_PROMPT, output):
         log.warning(
-            "The console did not request a username; local user password cannot be verified "
-            "without changing console-line settings."
+            "The console did not request a username; the local user password was not verified."
         )
-        current_prompt = "user"
+        return False, _enter_privileged_with_secret(conn, log, enable_secret)
     elif re.search(patterns.PRIV_EXEC_PROMPT, output):
         log.warning(
-            "The console did not request a username; local user password cannot be verified "
-            "without changing console-line settings."
+            "The console did not request a username; the local user password was not verified."
         )
-        current_prompt = "privileged"
-    else:
-        log.warning("No recognized prompt appeared for local-user verification.")
+        return False, True
+    log.warning("No recognized prompt appeared for local-user verification.")
+    return False, False
+
+
+def verify_new_login(
+    conn,
+    log: logging.Logger,
+    username: str,
+    user_password: str,
+    enable_secret: str,
+) -> CredentialVerification:
+    """Test the enable secret and user login, temporarily enabling console login if needed."""
+    enable_secret_verified = _verify_enable_secret(conn, log, enable_secret)
+    if not enable_secret_verified:
         return CredentialVerification(False, False)
 
-    if user_password_verified:
-        log.info("Local username/password authentication succeeded.")
+    original_login_command = _read_console_login_command(conn, log)
+    if original_login_command is None:
+        return CredentialVerification(False, enable_secret_verified)
 
-    if current_prompt == "privileged":
+    temporary_login = original_login_command.lower() != "login local"
+    if temporary_login:
+        log.info("Temporarily enabling local login on the console for password verification.")
         try:
-            conn.send_line("disable")
-            conn.read_until(patterns.USER_EXEC_PROMPT, timeout=10.0)
-        except SerialTimeoutError as exc:
-            log.warning("Could not reach user EXEC mode to test the enable secret: %s", exc)
-            return CredentialVerification(user_password_verified, False)
+            _set_console_login_command(conn, "login local")
+        except (SerialTimeoutError, serial.SerialException) as exc:
+            log.error("Could not enable temporary console login: %s", exc)
+            try:
+                conn.send_line("end")
+                conn.read_until(patterns.PRIV_EXEC_PROMPT, timeout=10.0)
+                _set_console_login_command(conn, original_login_command)
+            except (SerialTimeoutError, serial.SerialException) as restore_exc:
+                log.error(
+                    "Could not restore the original console login setting. The saved "
+                    "startup configuration is unchanged; power-cycle the switch to restore "
+                    "its saved console-line setting: %s",
+                    restore_exc,
+                )
+                return CredentialVerification(False, enable_secret_verified, False)
+            return CredentialVerification(False, enable_secret_verified)
 
-    log.info("Verifying the enable secret...")
-    conn.send_line("enable")
     try:
-        output = conn.read_until(
-            f"({patterns.PASSWORD_PROMPT})|({patterns.PRIV_EXEC_PROMPT})",
-            timeout=10.0,
+        user_password_verified, privileged_mode = _verify_user_password(
+            conn, log, username, user_password, enable_secret
         )
-    except SerialTimeoutError as exc:
-        log.warning("No enable-secret prompt appeared: %s", exc)
-        return CredentialVerification(user_password_verified, False)
+    except serial.SerialException as exc:
+        log.error(
+            "Serial communication failed during user authentication: %s", exc
+        )
+        if temporary_login:
+            log.error(
+                "The temporary console login setting was not saved to startup "
+                "configuration; power-cycle the switch to restore its saved "
+                "console-line setting."
+            )
+        return CredentialVerification(
+            False,
+            enable_secret_verified,
+            not temporary_login,
+        )
 
-    if not re.search(patterns.PASSWORD_PROMPT, output):
-        log.warning("The switch did not request the enable secret; it cannot be verified.")
-        return CredentialVerification(user_password_verified, False)
+    if temporary_login and not privileged_mode:
+        log.error(
+            "The temporary console login setting could not be restored because the "
+            "session did not return to privileged mode. It was not saved to startup "
+            "configuration; power-cycle the switch to restore the saved console-line setting."
+        )
+        return CredentialVerification(
+            user_password_verified,
+            enable_secret_verified,
+            False,
+        )
 
-    conn.send_line(enable_secret)
-    try:
-        output = conn.read_until(patterns.PRIV_EXEC_PROMPT, timeout=15.0)
-    except SerialTimeoutError as exc:
-        log.warning("The switch did not accept the enable secret: %s", exc)
-        return CredentialVerification(user_password_verified, False)
+    if temporary_login:
+        log.info("Restoring the original console login setting...")
+        try:
+            _set_console_login_command(conn, original_login_command)
+        except (SerialTimeoutError, serial.SerialException) as exc:
+            log.error(
+                "Could not restore the original console login setting. The temporary "
+                "setting was not saved to startup configuration; power-cycle the switch "
+                "to restore its saved console-line setting: %s",
+                exc,
+            )
+            return CredentialVerification(
+                user_password_verified,
+                enable_secret_verified,
+                False,
+            )
+        log.info("Original console login setting restored.")
 
-    enable_secret_verified = bool(re.search(patterns.PRIV_EXEC_PROMPT, output))
-    if enable_secret_verified:
-        log.info("Enable-secret authentication succeeded.")
     return CredentialVerification(user_password_verified, enable_secret_verified)

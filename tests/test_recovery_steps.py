@@ -9,6 +9,7 @@ from cisco_recovery.exceptions import (
     ConfigRestoreFailed,
     PasswordRecoveryDisabled,
 )
+from cisco_recovery.serial_io import SerialConnection
 from tests.conftest import FakeSerialConnection
 
 LOG = logging.getLogger("test")
@@ -158,6 +159,38 @@ def test_boot_ios_declines_setup_dialog(make_fake_conn):
     conn = make_fake_conn([dialog, "Switch> "])
     steps.boot_ios(conn, LOG)
     assert conn.sent == ["boot", "no"]
+
+
+def test_boot_ios_prioritizes_setup_dialog_over_boot_continue_message(make_fake_conn):
+    response = (
+        "%PNP-6-PNP_SUDI_UPDATE: Device SUDI identified\n"
+        "Would you like to enter the initial configuration dialog? [yes/no]: "
+    )
+    conn = make_fake_conn([response, "Switch> "])
+
+    steps.boot_ios(conn, LOG)
+
+    assert conn.sent == ["boot", "no"]
+
+
+def test_boot_ios_answers_repeated_setup_dialog_prompts(make_fake_conn):
+    dialog = "Would you like to enter the initial configuration dialog? [yes/no]: "
+    retry = "% Please answer 'yes' or 'no'.\n" + dialog
+    conn = make_fake_conn([dialog, retry, "Switch> "])
+
+    steps.boot_ios(conn, LOG)
+
+    assert conn.sent == ["boot", "no", "no"]
+
+
+def test_confirm_user_exec_handles_setup_dialog_before_enable(make_fake_conn):
+    dialog = "Would you like to enter the initial configuration dialog? [yes/no]: "
+    conn = make_fake_conn([dialog, "Switch> "])
+
+    output = steps.confirm_user_exec_prompt(conn, LOG)
+
+    assert "Switch> " in output
+    assert conn.sent == ["\r", "no"]
 
 
 def test_boot_ios_enters_after_observed_boot_messages(make_fake_conn):
@@ -323,11 +356,82 @@ def test_verify_saved_configuration_fails_if_expected_setting_is_missing(make_fa
         "SW1#"
     )
     startup_config = "hostname SW1\nusername admin privilege 15 secret 5 $HASH\nSW1#"
-    conn = make_fake_conn([running_config, startup_config])
+    conn = make_fake_conn([running_config, startup_config, startup_config])
 
     result = steps.verify_saved_configuration(conn, LOG, "SW1", "admin")
 
     assert result is False
+
+
+def test_verify_saved_configuration_retries_incomplete_response(make_fake_conn):
+    incomplete = "enable secret 5 $HASH\nSW1#"
+    complete = (
+        "hostname SW1\n"
+        "enable secret 5 $HASH\n"
+        "username admin privilege 15 secret 5 $HASH\n"
+        "SW1#"
+    )
+    conn = make_fake_conn([incomplete, complete, complete])
+
+    result = steps.verify_saved_configuration(conn, LOG, "SW1", "admin")
+
+    assert result is True
+    assert conn.sent == [
+        "show running-config | include ^hostname|^username|^enable secret",
+        "show running-config | include ^hostname|^username|^enable secret",
+        "show startup-config | include ^hostname|^username|^enable secret",
+    ]
+
+
+def test_verify_saved_configuration_confirms_running_hostname_from_prompt(make_fake_conn):
+    running_config = (
+        "enable secret 9 $HASH\n"
+        "username admin privilege 15 secret 9 $HASH\n"
+        "SW4#"
+    )
+    startup_config = (
+        "hostname SW4\n"
+        "enable secret 9 $HASH\n"
+        "username admin privilege 15 secret 9 $HASH\n"
+        "SW4#"
+    )
+    conn = make_fake_conn([running_config, running_config, startup_config])
+
+    assert steps.verify_saved_configuration(conn, LOG, "SW4", "admin") is True
+
+
+def test_verify_saved_configuration_does_not_expose_secret_hashes_to_callback():
+    settings = (
+        "hostname SW1\n"
+        "enable secret 5 $HASH\n"
+        "username admin privilege 15 secret 5 $HASH\n"
+        "SW1#"
+    )
+    callback_data = []
+
+    class CallbackConnection(SerialConnection):
+        def __init__(self):
+            super().__init__("COM3", on_data=callback_data.append)
+            self.responses = [settings, settings]
+            self.sent = []
+
+        def send_line(self, text):
+            self.sent.append(text)
+            if self.on_data:
+                self.on_data(f">>> {text}")
+
+        def read_until(self, pattern, timeout=60.0):
+            response = self.responses.pop(0)
+            if self.on_data:
+                self.on_data(response)
+            return response
+
+    conn = CallbackConnection()
+    callback = conn.on_data
+
+    assert steps.verify_saved_configuration(conn, LOG, "SW1", "admin") is True
+    assert conn.on_data is callback
+    assert all("$HASH" not in data for data in callback_data)
 
 
 def test_identify_switch_parses_pid_and_serial():
@@ -343,33 +447,134 @@ def test_identify_switch_returns_empty_strings_when_not_found():
     assert serial_number == ""
 
 
-def test_verify_new_login_success_no_username_prompt(make_fake_conn):
-    conn = make_fake_conn(["SW1>", "SW1>", "Password: ", "SW1#"])
-    result = steps.verify_new_login(
-        conn, LOG, "admin", "userPass1", "enableSecret1"
-    )
+def test_verify_enable_secret_when_console_section_is_unavailable(make_fake_conn):
+    conn = make_fake_conn(["SW1>", "Password: ", "SW1#", "SW1#"])
+    result = steps.verify_new_login(conn, LOG, "admin", "userPass1", "enableSecret1")
     assert result.user_password_verified is False
     assert result.enable_secret_verified is True
-    assert conn.sent == ["disable", "exit", "enable", "enableSecret1"]
+    assert result.console_login_restored is True
+    assert conn.sent == [
+        "disable",
+        "enable",
+        "enableSecret1",
+        "show running-config",
+    ]
 
 
 def test_verify_new_login_success_with_username_prompt(make_fake_conn):
     conn = make_fake_conn(
-        ["SW1>", "Username: ", "Password: ", "SW1#", "SW1>", "Password: ", "SW1#"]
+        [
+            "SW1>",
+            "Password: ",
+            "SW1#",
+            "line con 0\n no login\nSW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+            "SW1>",
+            "Username: ",
+            "Password: ",
+            "SW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+        ]
     )
-    result = steps.verify_new_login(
-        conn, LOG, "admin", "userPass1", "enableSecret1"
-    )
+    result = steps.verify_new_login(conn, LOG, "admin", "userPass1", "enableSecret1")
     assert result.user_password_verified is True
     assert result.enable_secret_verified is True
+    assert result.console_login_restored is True
     assert conn.sent == [
+        "disable",
+        "enable",
+        "enableSecret1",
+        "show running-config",
+        "configure terminal",
+        "line console 0",
+        "no login",
+        "login local",
+        "end",
         "disable",
         "exit",
         "admin",
         "userPass1",
+        "configure terminal",
+        "line console 0",
+        "no login",
+        "end",
+    ]
+
+
+def test_verify_new_login_preserves_existing_login_local_setting(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "SW1>",
+            "Password: ",
+            "SW1#",
+            "line console 0\n login local\nline vty 0 4\n login local\nSW1#",
+            "SW1>",
+            "Username: ",
+            "Password: ",
+            "SW1#",
+        ]
+    )
+
+    result = steps.verify_new_login(conn, LOG, "admin", "userPass1", "enableSecret1")
+
+    assert result.user_password_verified is True
+    assert result.enable_secret_verified is True
+    assert result.console_login_restored is True
+    assert "configure terminal" not in conn.sent
+    assert conn.sent == [
         "disable",
         "enable",
         "enableSecret1",
+        "show running-config",
+        "disable",
+        "exit",
+        "admin",
+        "userPass1",
+    ]
+
+
+def test_verify_new_login_restores_original_console_auth_command(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "SW1>",
+            "Password: ",
+            "SW1#",
+            "line con 0\n login\n password 7 HASH\nSW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+            "SW1>",
+            "Username: ",
+            "Password: ",
+            "SW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+        ]
+    )
+
+    result = steps.verify_new_login(conn, LOG, "admin", "userPass1", "enableSecret1")
+
+    assert result.user_password_verified is True
+    assert result.enable_secret_verified is True
+    assert result.console_login_restored is True
+    assert conn.sent[-5:] == [
+        "configure terminal",
+        "line console 0",
+        "no login",
+        "login",
+        "end",
     ]
 
 
@@ -377,38 +582,134 @@ def test_verify_new_login_sends_enter_after_return_prompt(make_fake_conn):
     conn = make_fake_conn(
         [
             "SW1>",
+            "Password: ",
+            "SW1#",
+            "line con 0\n no login\nSW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+            "SW1>",
             "Press RETURN to get started.",
             "Username: ",
             "Password: ",
             "SW1#",
-            "SW1>",
-            "Password: ",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
             "SW1#",
         ]
     )
 
-    result = steps.verify_new_login(
-        conn, LOG, "admin", "userPass1", "enableSecret1"
-    )
+    result = steps.verify_new_login(conn, LOG, "admin", "userPass1", "enableSecret1")
 
     assert result.user_password_verified is True
     assert result.enable_secret_verified is True
+    assert result.console_login_restored is True
     assert conn.sent == [
+        "disable",
+        "enable",
+        "enableSecret1",
+        "show running-config",
+        "configure terminal",
+        "line console 0",
+        "no login",
+        "login local",
+        "end",
         "disable",
         "exit",
         "\r",
         "admin",
         "userPass1",
-        "disable",
-        "enable",
-        "enableSecret1",
+        "configure terminal",
+        "line console 0",
+        "no login",
+        "end",
     ]
 
 
-def test_verify_new_login_failure(make_fake_conn):
-    conn = make_fake_conn(["SW1>", "No prompt received"])
-    result = steps.verify_new_login(
-        conn, LOG, "admin", "userPass1", "enableSecret1"
+def test_verify_new_login_retries_enter_when_console_prompt_is_delayed(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "SW1>",
+            "Password: ",
+            "SW1#",
+            "line con 0\n no login\nSW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+            "SW1>",
+            "Press RETURN to get started.",
+            "PnP discovery still running",
+            "Username: ",
+            "Password: ",
+            "SW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+        ]
     )
+
+    result = steps.verify_new_login(conn, LOG, "admin", "userPass1", "enableSecret1")
+
+    assert result.user_password_verified is True
+    assert result.enable_secret_verified is True
+    assert result.console_login_restored is True
+    assert conn.sent.count("\r") == 2
+
+
+def test_verify_new_login_fails_after_three_unanswered_enter_prompts(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "SW1>",
+            "Password: ",
+            "SW1#",
+            "line con 0\n no login\nSW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+            "SW1>",
+            "Press RETURN to get started.",
+            "PnP message one",
+            "PnP message two",
+            "PnP message three",
+        ]
+    )
+
+    result = steps.verify_new_login(conn, LOG, "admin", "userPass1", "enableSecret1")
+
     assert result.user_password_verified is False
-    assert result.enable_secret_verified is False
+    assert result.enable_secret_verified is True
+    assert result.console_login_restored is False
+    assert conn.sent.count("\r") == 3
+
+
+def test_verify_new_login_failure_leaves_temporary_setting_unsaved(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "SW1>",
+            "Password: ",
+            "SW1#",
+            "line con 0\n no login\nSW1#",
+            "SW1(config)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1(config-line)#",
+            "SW1#",
+            "SW1>",
+            "Username: ",
+            "Password: ",
+            "Username: ",
+        ]
+    )
+    result = steps.verify_new_login(conn, LOG, "admin", "userPass1", "enableSecret1")
+    assert result.user_password_verified is False
+    assert result.enable_secret_verified is True
+    assert result.console_login_restored is False
+    assert "write memory" not in conn.sent

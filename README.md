@@ -26,13 +26,22 @@ button — to the user, who is told exactly when to press and release it.
    asks whether to continue with the detected model or stop.
 6. The tool runs the whole sequence itself: `flash_init`, checks
    whether password recovery is disabled on the switch, hides the
-   startup-config, boots IOS (acknowledging the observed boot messages and
-   declining the setup dialog), restores the config (accepting the default
+   startup-config, boots IOS (continuing through boot messages, answering
+   `no` to the setup dialog, and confirming the user EXEC prompt before
+   sending `enable`), restores the config (accepting the default
    destination filename when prompted), sets the new
    hostname, `enable secret`, and local user, saves, and finally logs out and
-   back in on the **same console session** to prove the new
-   credentials actually work — no SSH required. It also advances through
-   ROMMON `-- MORE --` pagination by sending Enter.
+   back in on the **same console session** to verify the local user password
+   and enable secret. It also checks the requested hostname, user, and secret
+   entries in running and startup configuration; if the running-config output
+   omits the hostname, the active IOS prompt is used to confirm it. If the
+   console does not request a username, the tool temporarily enables
+   `login local` on the console line to test the user password, then restores
+   the original console login setting. Incomplete configuration reads are
+   retried once. A console `Press RETURN` prompt is answered up to three times while waiting for the
+   login prompt. This temporary setting is not saved to startup configuration; if
+   restoration fails, the log advises power-cycling to restore the saved line
+   settings. It advances through ROMMON `-- MORE --` pagination by sending Enter.
 7. Workflow events with local-time timestamps are shown live and written
    to the user's `Documents/Cisco Recovery` folder in a log file named
    `yyyymmdd-MODEL-SERIAL.log`. The GUI also shows the live serial-console

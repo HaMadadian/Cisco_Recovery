@@ -49,6 +49,7 @@ class RecoveryResult:
     configuration_verified: bool = False
     user_password_verified: bool = False
     enable_secret_verified: bool = False
+    console_login_restored: bool = True
     error: Optional[str] = None
 
 
@@ -133,6 +134,7 @@ class RecoveryWorkflow:
                 else:
                     self._warn_on_model_mismatch(detected_model)
 
+            steps.confirm_user_exec_prompt(conn, self.log)
             steps.enter_privileged_mode(conn, self.log)
             steps.quiet_console_noise(conn, self.log)
             steps.restore_config_filename(conn, self.log)
@@ -162,11 +164,13 @@ class RecoveryWorkflow:
             )
             user_password_verified = credential_verification.user_password_verified
             enable_secret_verified = credential_verification.enable_secret_verified
+            console_login_restored = credential_verification.console_login_restored
             login_ok = user_password_verified
             success = (
                 configuration_verified
                 and user_password_verified
                 and enable_secret_verified
+                and console_login_restored
             )
             verification_failures = []
             if not configuration_verified:
@@ -175,6 +179,8 @@ class RecoveryWorkflow:
                 verification_failures.append("local username/password authentication")
             if not enable_secret_verified:
                 verification_failures.append("enable-secret authentication")
+            if not console_login_restored:
+                verification_failures.append("restoration of the original console login setting")
             error = None
             if verification_failures:
                 error = (
@@ -182,6 +188,12 @@ class RecoveryWorkflow:
                     + ", ".join(verification_failures)
                     + "."
                 )
+                if not console_login_restored:
+                    error += (
+                        " The temporary console login setting was not saved to startup "
+                        "configuration; power-cycle the switch to restore its saved "
+                        "console-line setting."
+                    )
 
             self.log.info("Recovery workflow finished. Success=%s", success)
             return RecoveryResult(
@@ -192,6 +204,7 @@ class RecoveryWorkflow:
                 configuration_verified=configuration_verified,
                 user_password_verified=user_password_verified,
                 enable_secret_verified=enable_secret_verified,
+                console_login_restored=console_login_restored,
                 error=error,
             )
 
