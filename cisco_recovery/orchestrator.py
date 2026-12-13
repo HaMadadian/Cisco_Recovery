@@ -46,6 +46,9 @@ class RecoveryResult:
     detected_model: str = ""
     detected_serial: str = ""
     login_verified: bool = False
+    configuration_verified: bool = False
+    user_password_verified: bool = False
+    enable_secret_verified: bool = False
     error: Optional[str] = None
 
 
@@ -144,16 +147,52 @@ class RecoveryWorkflow:
             )
             steps.save_config(conn, self.log)
 
-            login_ok = steps.verify_new_login(
-                conn, self.log, self.request.username, self.request.user_password
+            configuration_verified = steps.verify_saved_configuration(
+                conn,
+                self.log,
+                self.request.hostname,
+                self.request.username,
             )
+            credential_verification = steps.verify_new_login(
+                conn,
+                self.log,
+                self.request.username,
+                self.request.user_password,
+                self.request.enable_secret,
+            )
+            user_password_verified = credential_verification.user_password_verified
+            enable_secret_verified = credential_verification.enable_secret_verified
+            login_ok = user_password_verified
+            success = (
+                configuration_verified
+                and user_password_verified
+                and enable_secret_verified
+            )
+            verification_failures = []
+            if not configuration_verified:
+                verification_failures.append("saved hostname/user/secret configuration")
+            if not user_password_verified:
+                verification_failures.append("local username/password authentication")
+            if not enable_secret_verified:
+                verification_failures.append("enable-secret authentication")
+            error = None
+            if verification_failures:
+                error = (
+                    "Configuration was saved, but verification could not confirm: "
+                    + ", ".join(verification_failures)
+                    + "."
+                )
 
-            self.log.info("Recovery workflow finished. Success=%s", login_ok)
+            self.log.info("Recovery workflow finished. Success=%s", success)
             return RecoveryResult(
-                success=login_ok,
+                success=success,
                 detected_model=detected_model,
                 detected_serial=detected_serial,
                 login_verified=login_ok,
+                configuration_verified=configuration_verified,
+                user_password_verified=user_password_verified,
+                enable_secret_verified=enable_secret_verified,
+                error=error,
             )
 
         except RecoveryError as exc:

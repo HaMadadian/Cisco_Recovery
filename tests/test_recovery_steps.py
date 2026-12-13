@@ -69,7 +69,44 @@ def test_initialize_flash_continues_past_rommon_pager(make_fake_conn):
 
     steps.initialize_flash(conn, LOG)
 
-    assert conn.sent == ["flash_init", " "]
+    assert conn.sent == ["flash_init", "\r"]
+
+
+def test_initialize_flash_waits_longer_after_rommon_pager(make_fake_conn):
+    class TimeoutRecordingConnection(FakeSerialConnection):
+        def __init__(self):
+            super().__init__(
+                [
+                    "Initializing Flash...\n-- MORE --",
+                    "mifs[8]: filesystem ready\nswitch: ",
+                ]
+            )
+            self.timeouts = []
+
+        def read_until(self, pattern, timeout=60.0):
+            self.timeouts.append(timeout)
+            return super().read_until(pattern, timeout)
+
+    conn = TimeoutRecordingConnection()
+
+    steps.initialize_flash(conn, LOG)
+
+    assert conn.timeouts[0] == 90.0
+    assert conn.timeouts[1] > 89.0
+
+
+def test_initialize_flash_enters_for_every_rommon_pager(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "first -- MORE -- second -- MORE --",
+            "third -- MORE --",
+            "flash ready\nswitch: ",
+        ]
+    )
+
+    steps.initialize_flash(conn, LOG)
+
+    assert conn.sent == ["flash_init", "\r", "\r", "\r"]
 
 
 def test_list_flash_returns_output(make_fake_conn):
@@ -92,7 +129,7 @@ def test_list_flash_continues_past_rommon_pager(make_fake_conn):
 
     assert "first files" in result
     assert "remaining files" in result
-    assert conn.sent == ["dir flash:", " "]
+    assert conn.sent == ["dir flash:", "\r"]
 
 
 def test_check_recovery_allowed_passes_on_normal_listing():
@@ -123,6 +160,52 @@ def test_boot_ios_declines_setup_dialog(make_fake_conn):
     assert conn.sent == ["boot", "no"]
 
 
+def test_boot_ios_enters_after_observed_boot_messages(make_fake_conn):
+    dialog = "Would you like to enter the initial configuration dialog? [yes/no]: "
+    conn = make_fake_conn(
+        [
+            "%CRYPTO-6-ISAKMP_ON_OFF: ISAKMP is OFF",
+            dialog,
+            "%PNP-6-PNP_SUDI_UPDATE: Device SUDI identified",
+            "Switch> ",
+        ]
+    )
+
+    output = steps.boot_ios(conn, LOG)
+
+    assert "%CRYPTO-6-ISAKMP_ON_OFF" in output
+    assert "%PNP-6-PNP_SUDI_UPDATE" in output
+    assert conn.sent == ["boot", "\r", "no", "\r"]
+
+
+def test_boot_ios_reconnects_after_serial_error(monkeypatch):
+    class InterruptedConnection(FakeSerialConnection):
+        def __init__(self):
+            super().__init__(["Switch> "])
+            self.interrupt_once = True
+            self.open_count = 0
+
+        def open(self):
+            self.open_count += 1
+            super().open()
+
+        def read_until(self, pattern, timeout=60.0):
+            if self.interrupt_once:
+                self.interrupt_once = False
+                raise serial.SerialException("ClearCommError failed")
+            return super().read_until(pattern, timeout)
+
+    conn = InterruptedConnection()
+    conn.open()
+    monkeypatch.setattr(steps.time, "sleep", lambda delay: None)
+
+    output = steps.boot_ios(conn, LOG)
+
+    assert "Switch> " in output
+    assert conn.open_count == 2
+    assert conn.sent == ["boot"]
+
+
 def test_enter_privileged_mode_no_password_prompt(make_fake_conn):
     conn = make_fake_conn(["SW1#"])
     steps.enter_privileged_mode(conn, LOG)
@@ -142,6 +225,12 @@ def test_quiet_console_noise_sends_both_commands(make_fake_conn):
 
 
 def test_restore_config_filename_success(make_fake_conn):
+    conn = make_fake_conn(["Destination filename [config.text]?", "SW1#"])
+    steps.restore_config_filename(conn, LOG)
+    assert conn.sent == ["rename flash:config.text.old flash:config.text", "\r"]
+
+
+def test_restore_config_filename_without_confirmation(make_fake_conn):
     conn = make_fake_conn(["SW1#"])
     steps.restore_config_filename(conn, LOG)
     assert conn.sent == ["rename flash:config.text.old flash:config.text"]
@@ -154,6 +243,12 @@ def test_restore_config_filename_raises_when_missing(make_fake_conn):
 
 
 def test_load_saved_config_sends_copy_command(make_fake_conn):
+    conn = make_fake_conn(["Destination filename [running-config]?", "SW1#"])
+    steps.load_saved_config(conn, LOG)
+    assert conn.sent == ["copy flash:config.text system:running-config", "\r"]
+
+
+def test_load_saved_config_without_confirmation(make_fake_conn):
     conn = make_fake_conn(["SW1#"])
     steps.load_saved_config(conn, LOG)
     assert conn.sent == ["copy flash:config.text system:running-config"]
@@ -171,6 +266,25 @@ def test_set_new_passwords_sends_all_commands_in_order(make_fake_conn):
     ]
 
 
+def test_set_new_passwords_uses_longer_config_prompt_timeouts():
+    class TimeoutRecordingConnection(FakeSerialConnection):
+        def __init__(self):
+            super().__init__(
+                ["SW1(config)#", "SW1(config)#", "SW1(config)#", "SW1(config)#", "SW1#"]
+            )
+            self.timeouts = []
+
+        def read_until(self, pattern, timeout=60.0):
+            self.timeouts.append(timeout)
+            return super().read_until(pattern, timeout)
+
+    conn = TimeoutRecordingConnection()
+
+    steps.set_new_passwords(conn, LOG, "enableSecret1", "admin", "userPass1", "Core-SW1")
+
+    assert conn.timeouts == [30.0, 30.0, 30.0, 30.0, 10.0]
+
+
 def test_save_config_success(make_fake_conn):
     conn = make_fake_conn(["Building configuration...\n[OK]"])
     steps.save_config(conn, LOG)
@@ -181,6 +295,39 @@ def test_save_config_raises_without_ok(make_fake_conn):
     conn = make_fake_conn(["SW1#"])
     with pytest.raises(ConfigRestoreFailed):
         steps.save_config(conn, LOG)
+
+
+def test_verify_saved_configuration_checks_running_and_startup_config(make_fake_conn):
+    settings = (
+        "hostname SW1\n"
+        "enable secret 5 $HASH\n"
+        "username admin privilege 15 secret 5 $HASH\n"
+        "SW1#"
+    )
+    conn = make_fake_conn([settings, settings])
+
+    result = steps.verify_saved_configuration(conn, LOG, "SW1", "admin")
+
+    assert result is True
+    assert conn.sent == [
+        "show running-config | include ^hostname|^username|^enable secret",
+        "show startup-config | include ^hostname|^username|^enable secret",
+    ]
+
+
+def test_verify_saved_configuration_fails_if_expected_setting_is_missing(make_fake_conn):
+    running_config = (
+        "hostname SW1\n"
+        "enable secret 5 $HASH\n"
+        "username admin privilege 15 secret 5 $HASH\n"
+        "SW1#"
+    )
+    startup_config = "hostname SW1\nusername admin privilege 15 secret 5 $HASH\nSW1#"
+    conn = make_fake_conn([running_config, startup_config])
+
+    result = steps.verify_saved_configuration(conn, LOG, "SW1", "admin")
+
+    assert result is False
 
 
 def test_identify_switch_parses_pid_and_serial():
@@ -197,21 +344,71 @@ def test_identify_switch_returns_empty_strings_when_not_found():
 
 
 def test_verify_new_login_success_no_username_prompt(make_fake_conn):
-    # Some IOS configs reuse the same EXEC session without re-prompting
-    # for a username; here the switch goes straight back to '>' then '#'.
-    conn = make_fake_conn(["SW1>", "SW1>", "SW1#"])
-    result = steps.verify_new_login(conn, LOG, "admin", "userPass1")
-    assert result is True
+    conn = make_fake_conn(["SW1>", "SW1>", "Password: ", "SW1#"])
+    result = steps.verify_new_login(
+        conn, LOG, "admin", "userPass1", "enableSecret1"
+    )
+    assert result.user_password_verified is False
+    assert result.enable_secret_verified is True
+    assert conn.sent == ["disable", "exit", "enable", "enableSecret1"]
 
 
 def test_verify_new_login_success_with_username_prompt(make_fake_conn):
-    conn = make_fake_conn(["SW1>", "Username: ", "Password: ", "SW1#"])
-    result = steps.verify_new_login(conn, LOG, "admin", "userPass1")
-    assert result is True
-    assert conn.sent == ["disable", "exit", "admin", "userPass1"]
+    conn = make_fake_conn(
+        ["SW1>", "Username: ", "Password: ", "SW1#", "SW1>", "Password: ", "SW1#"]
+    )
+    result = steps.verify_new_login(
+        conn, LOG, "admin", "userPass1", "enableSecret1"
+    )
+    assert result.user_password_verified is True
+    assert result.enable_secret_verified is True
+    assert conn.sent == [
+        "disable",
+        "exit",
+        "admin",
+        "userPass1",
+        "disable",
+        "enable",
+        "enableSecret1",
+    ]
+
+
+def test_verify_new_login_sends_enter_after_return_prompt(make_fake_conn):
+    conn = make_fake_conn(
+        [
+            "SW1>",
+            "Press RETURN to get started.",
+            "Username: ",
+            "Password: ",
+            "SW1#",
+            "SW1>",
+            "Password: ",
+            "SW1#",
+        ]
+    )
+
+    result = steps.verify_new_login(
+        conn, LOG, "admin", "userPass1", "enableSecret1"
+    )
+
+    assert result.user_password_verified is True
+    assert result.enable_secret_verified is True
+    assert conn.sent == [
+        "disable",
+        "exit",
+        "\r",
+        "admin",
+        "userPass1",
+        "disable",
+        "enable",
+        "enableSecret1",
+    ]
 
 
 def test_verify_new_login_failure(make_fake_conn):
-    conn = make_fake_conn(["SW1>", "SW1>", "SW1>"])
-    result = steps.verify_new_login(conn, LOG, "admin", "userPass1")
-    assert result is False
+    conn = make_fake_conn(["SW1>", "No prompt received"])
+    result = steps.verify_new_login(
+        conn, LOG, "admin", "userPass1", "enableSecret1"
+    )
+    assert result.user_password_verified is False
+    assert result.enable_secret_verified is False

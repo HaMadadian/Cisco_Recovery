@@ -69,7 +69,12 @@ class RecoveryApp:
             weight=ft.FontWeight.BOLD,
             text_align=ft.TextAlign.CENTER,
         )
-        self.log_view = ft.ListView(expand=True, spacing=4, padding=16)
+        self.log_view = ft.ListView(
+            expand=True,
+            auto_scroll=True,
+            spacing=4,
+            padding=16,
+        )
         self.console_text = ft.Text(
             "",
             size=12,
@@ -573,7 +578,9 @@ class RecoveryApp:
             self.start_button.content = "Start recovery"
         if result.success:
             self._set_status("Recovery complete")
-            self._set_prompt("Recovery completed and the new login was verified.")
+            self._set_prompt(
+                "Recovery completed; saved settings and both credentials were verified."
+            )
         else:
             status = (
                 "Recovery stopped"

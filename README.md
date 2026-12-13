@@ -26,11 +26,13 @@ button — to the user, who is told exactly when to press and release it.
    asks whether to continue with the detected model or stop.
 6. The tool runs the whole sequence itself: `flash_init`, checks
    whether password recovery is disabled on the switch, hides the
-   startup-config, boots IOS, restores the config, sets the new
+   startup-config, boots IOS (acknowledging the observed boot messages and
+   declining the setup dialog), restores the config (accepting the default
+   destination filename when prompted), sets the new
    hostname, `enable secret`, and local user, saves, and finally logs out and
    back in on the **same console session** to prove the new
    credentials actually work — no SSH required. It also advances through
-   ROMMON `-- MORE --` pagination automatically.
+   ROMMON `-- MORE --` pagination by sending Enter.
 7. Workflow events with local-time timestamps are shown live and written
    to the user's `Documents/Cisco Recovery` folder in a log file named
    `yyyymmdd-MODEL-SERIAL.log`. The GUI also shows the live serial-console

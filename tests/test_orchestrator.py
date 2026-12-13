@@ -32,9 +32,25 @@ def _full_success_script():
         "SW1(config)#",  # username
         "SW1#",  # end
         "Building configuration...\n[OK]",  # save_config
+        (
+            "hostname SW1\n"
+            "enable secret 5 $HASH\n"
+            "username admin privilege 15 secret 5 $HASH\n"
+            "SW1#"
+        ),  # verify running config
+        (
+            "hostname SW1\n"
+            "enable secret 5 $HASH\n"
+            "username admin privilege 15 secret 5 $HASH\n"
+            "SW1#"
+        ),  # verify startup config
         "SW1>",  # verify_new_login: disable
-        "SW1>",  # verify_new_login: exit (no username prompt)
-        "SW1#",  # verify_new_login: final prompt
+        "Username: ",  # verify_new_login: exit
+        "Password: ",  # verify_new_login: username
+        "SW1#",  # verify_new_login: user password
+        "SW1>",  # verify_new_login: disable
+        "Password: ",  # verify_new_login: enable
+        "SW1#",  # verify_new_login: enable secret
     ]
 
 
@@ -67,6 +83,9 @@ def test_full_workflow_success(request_factory):
 
     assert result.success is True
     assert result.login_verified is True
+    assert result.configuration_verified is True
+    assert result.user_password_verified is True
+    assert result.enable_secret_verified is True
     assert result.detected_model == "WS-C2960X-48LPS-L"
     assert result.detected_serial == "FCW1928A7W2"
     assert conn.is_open is False  # closed in finally

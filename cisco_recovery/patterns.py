@@ -8,6 +8,10 @@ message slightly differently, only this file needs to change.
 
 ROMMON_PROMPT = r"switch\s*:\s*$"
 ROMMON_MORE = r"--\s*MORE\s*--"
+BOOT_CONTINUE_PROMPT = (
+    r"%CRYPTO-6-ISAKMP_ON_OFF:\s*ISAKMP is OFF"
+    r"|%PNP-6-PNP_SUDI_UPDATE:.*identified"
+)
 SETUP_DIALOG = r"initial configuration dialog\?\s*\[yes/no\]:"
 AUTOINSTALL_TERMINATE = r"terminate autoinstall\?\s*\[yes\]"
 USER_EXEC_PROMPT = r"\S+>\s*$"
@@ -15,7 +19,9 @@ PRIV_EXEC_PROMPT = r"\S+#\s*$"
 CONFIG_PROMPT = r"\S+\(config\)#\s*$"
 USERNAME_PROMPT = r"Username:\s*$"
 PASSWORD_PROMPT = r"Password:\s*$"
+RETURN_TO_START_PROMPT = r"Press RETURN to get started\.?"
 OK_RESULT = r"\[OK\]"
+DESTINATION_FILENAME_PROMPT = r"Destination filename \[[^\]]+\]\?"
 PID_LINE = r"PID:([\w-]+)"
 SERIAL_LINE = r"SN:(\w+)"
 CONFIG_NOT_PRESENT = r"startup-config is not present"
