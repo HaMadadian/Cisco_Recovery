@@ -17,6 +17,7 @@ DEFAULT_ENABLE_SECRET = "1111"
 DEFAULT_USERNAME = "admin"
 DEFAULT_USER_PASSWORD = "1234"
 DEFAULT_HOSTNAME = "SW1"
+MODE_RELEASE_PROMPT_CLEAR_DELAY = 4.0
 
 
 class RecoveryApp:
@@ -40,6 +41,8 @@ class RecoveryApp:
         self.console_text: Optional[ft.Text] = None
         self._console_buffer = ""
         self._console_secrets: list[str] = []
+        self._prompt_generation = 0
+        self._prompt_clear_timer: Optional[threading.Timer] = None
         self.model_dialog: Optional[ft.AlertDialog] = None
         self._model_decision = threading.Event()
         self._model_continue = False
@@ -426,8 +429,37 @@ class RecoveryApp:
         self.console_text.update()
 
     def _set_prompt(self, text: str) -> None:
+        self._prompt_generation += 1
+        generation = self._prompt_generation
+        if self._prompt_clear_timer is not None:
+            self._prompt_clear_timer.cancel()
+            self._prompt_clear_timer = None
+
         if self.prompt_text is not None:
             self.prompt_text.value = text
+            self.prompt_text.color = (
+                ft.Colors.GREEN_700
+                if text.startswith("Password reset successful")
+                else ft.Colors.RED_700
+            )
+            self.prompt_text.update()
+        if "RELEASE the Mode button" in text:
+            self._prompt_clear_timer = threading.Timer(
+                MODE_RELEASE_PROMPT_CLEAR_DELAY,
+                lambda: self.page.run_thread(
+                    self._clear_prompt_if_current,
+                    generation,
+                ),
+            )
+            self._prompt_clear_timer.daemon = True
+            self._prompt_clear_timer.start()
+
+    def _clear_prompt_if_current(self, generation: int) -> None:
+        if generation != self._prompt_generation:
+            return
+        self._prompt_clear_timer = None
+        if self.prompt_text is not None:
+            self.prompt_text.value = ""
             self.prompt_text.update()
 
     def _on_start(self, event) -> None:
@@ -577,9 +609,10 @@ class RecoveryApp:
             self.start_button.disabled = False
             self.start_button.content = "Start recovery"
         if result.success:
-            self._set_status("Recovery complete")
+            self._set_status("Password reset successful and verified")
             self._set_prompt(
-                "Recovery completed; saved settings and both credentials were verified."
+                "Password reset successful and verified: the saved configuration, "
+                "local username/password, and enable secret were all checked."
             )
         else:
             status = (

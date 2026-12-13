@@ -18,9 +18,9 @@ button — to the user, who is told exactly when to press and release it.
 3. You press **Start recovery**. The GUI asks you to turn off the switch,
    press and hold the Mode button, then power it on.
 4. As soon as the tool detects the `switch:` boot-loader prompt on the
-   console, it tells you to release the Mode button. If serial communication
-   is interrupted during power cycling, it attempts to reconnect while
-   continuing to wait for the prompt.
+   console, it tells you to release the Mode button; that notice clears after
+   four seconds. If serial communication is interrupted during power cycling,
+   it attempts to reconnect while continuing to wait for the prompt.
 5. After IOS boots, the tool compares the selected model with the PID reported
    by the switch. A match is shown in the GUI and recovery continues; a mismatch
    asks whether to continue with the detected model or stop.
@@ -42,6 +42,8 @@ button — to the user, who is told exactly when to press and release it.
    login prompt. This temporary setting is not saved to startup configuration; if
    restoration fails, the log advises power-cycling to restore the saved line
    settings. It advances through ROMMON `-- MORE --` pagination by sending Enter.
+   Once all configuration and credential checks pass, the GUI displays
+   "Password reset successful and verified."
 7. Workflow events with local-time timestamps are shown live and written
    to the user's `Documents/Cisco Recovery` folder in a log file named
    `yyyymmdd-MODEL-SERIAL.log`. The GUI also shows the live serial-console
