@@ -374,6 +374,22 @@ def save_config(conn, log: logging.Logger) -> None:
     log.info("Configuration saved to startup-config.")
 
 
+def reload_switch(conn, log: logging.Logger) -> None:
+    """Reload IOS after the saved configuration and credentials are verified."""
+    log.info("Requesting a switch reload...")
+    conn.send_line("reload")
+    output = conn.read_until(
+        f"({patterns.RELOAD_SAVE_PROMPT})|({patterns.RELOAD_CONFIRMATION})",
+        timeout=30.0,
+    )
+    if re.search(patterns.RELOAD_SAVE_PROMPT, output, re.IGNORECASE):
+        log.info("Keeping the verified startup configuration; declining the save prompt.")
+        conn.send_line("no")
+        conn.read_until(patterns.RELOAD_CONFIRMATION, timeout=30.0)
+    conn.send_raw("\r")
+    log.info("Switch reload confirmed.")
+
+
 def _read_config_summary(conn, command: str) -> str:
     serial_conn = conn if isinstance(conn, SerialConnection) else None
     callback = serial_conn.on_data if serial_conn is not None else None

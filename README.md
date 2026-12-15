@@ -10,17 +10,20 @@ button — to the user, who is told exactly when to press and release it.
 
 ## What it does
 
-1. Launch the Flet GUI, connect the console cable, and use **Detect connected
-   cable** to select the new serial port automatically. You can also choose
-   one manually from the available-port dropdown.
+1. Launch the Flet GUI. You can choose a currently available console port from
+   the dropdown, or leave it blank to let the tool detect a newly appearing
+   port during startup. Automatic detection requires the port to appear after
+   you start recovery; if it is already listed, select it manually.
 2. Pick the switch model, set the hostname, and enter the new credentials
    (editable defaults are provided).
-3. You press **Start recovery**. The GUI asks you to turn off the switch,
-   press and hold the Mode button, then power it on.
-4. As soon as the tool detects the `switch:` boot-loader prompt on the
-   console, it tells you to release the Mode button; that notice clears after
-   four seconds. If serial communication is interrupted during power cycling,
-   it attempts to reconnect while continuing to wait for the prompt.
+3. Press **Start recovery**. If no port was selected, the GUI records the
+   currently available ports and asks you to press and hold the Mode button,
+   then power on the switch. It watches for a newly appearing port and tells
+   you to release the Mode button as soon as the port is found. If you selected
+   a port manually, the existing hold-and-power-on flow is used instead.
+4. The tool waits for the `switch:` boot-loader prompt on the console. If
+   serial communication is interrupted during power cycling, it attempts to
+   reconnect while continuing to wait for the prompt.
 5. After IOS boots, the tool compares the selected model with the PID reported
    by the switch. A match is shown in the GUI and recovery continues; a mismatch
    asks whether to continue with the detected model or stop.
@@ -42,8 +45,9 @@ button — to the user, who is told exactly when to press and release it.
    login prompt. This temporary setting is not saved to startup configuration; if
    restoration fails, the log advises power-cycling to restore the saved line
    settings. It advances through ROMMON `-- MORE --` pagination by sending Enter.
-   Once all configuration and credential checks pass, the GUI displays
-   "Password reset successful and verified."
+   Once all configuration and credential checks pass, the tool confirms an IOS
+   `reload` (declining any save prompt because the verified configuration is
+   already saved), closes the serial connection, and reports success in the GUI.
 7. Workflow events with local-time timestamps are shown live and written
    to the user's `Documents/Cisco Recovery` folder in a log file named
    `yyyymmdd-MODEL-SERIAL.log`. The GUI also shows the live serial-console
@@ -55,9 +59,10 @@ button — to the user, who is told exactly when to press and release it.
 This hardware family has no physical reset/reload button — only the
 power connector and the Mode button. `reload` is an IOS **command**,
 which requires an already-authenticated session; that's exactly what
-you don't have when locked out. So the power cycle (unplug/replug, or
-a relay-controlled smart plug if you want to automate that part too)
-is unavoidable, and is the one piece outside this tool's scope.
+you don't have when locked out. The initial power cycle (unplug/replug,
+or a relay-controlled smart plug) is still required to enter recovery
+mode. After a successful password reset, the tool issues `reload`
+automatically and closes the serial connection.
 
 ## Installation
 

@@ -10,7 +10,7 @@ import flet as ft
 
 from .orchestrator import RecoveryRequest, RecoveryWorkflow
 from .logger_setup import default_log_dir
-from .serial_io import find_new_serial_port, get_available_serial_ports
+from .serial_io import get_available_serial_ports
 from .switch_models import model_names
 
 DEFAULT_ENABLE_SECRET = "1111"
@@ -23,9 +23,7 @@ MODE_RELEASE_PROMPT_CLEAR_DELAY = 4.0
 class RecoveryApp:
     def __init__(self, page: ft.Page) -> None:
         self.page = page
-        self.initial_ports = get_available_serial_ports()
         self.start_button: Optional[ft.Button] = None
-        self.detect_button: Optional[ft.Button] = None
         self.port_field: Optional[ft.TextField] = None
         self.port_dropdown: Optional[ft.Dropdown] = None
         self.model_dropdown: Optional[ft.Dropdown] = None
@@ -94,7 +92,7 @@ class RecoveryApp:
 
         available_ports = get_available_serial_ports()
         self.port_dropdown = ft.Dropdown(
-            label="Available console ports",
+            label="Console port (leave blank to detect at startup)",
             value=None,
             options=[ft.DropdownOption(key=port, text=port) for port in available_ports],
             editable=True,
@@ -102,15 +100,10 @@ class RecoveryApp:
             on_select=self._on_manual_port,
         )
         self.port_field = ft.TextField(
-            label="Console port",
+            label="Selected or detected port",
             value="",
             read_only=True,
             expand=True,
-        )
-        self.detect_button = ft.Button(
-            content="Detect connected cable",
-            icon=ft.Icons.USB,
-            on_click=self._detect_port,
         )
 
         names = model_names()
@@ -200,17 +193,18 @@ class RecoveryApp:
                 controls=[
                     ft.Text("Console connection", size=17, weight=ft.FontWeight.W_700),
                     ft.Text(
-                        "Launch this app before plugging in the console cable. "
-                        "The tool will detect the newly added serial port.",
+                        "Choose a listed port to connect manually, or leave the "
+                        "dropdown blank to detect a newly appearing port when the "
+                        "switch powers on.",
                         size=12,
                         color=ft.Colors.BLUE_GREY_600,
                     ),
                     ft.Row(
-                        controls=[self.port_field, self.detect_button],
+                        controls=[self.port_dropdown],
                         vertical_alignment=ft.CrossAxisAlignment.END,
                     ),
                     ft.Row(
-                        controls=[self.port_dropdown],
+                        controls=[self.port_field],
                         vertical_alignment=ft.CrossAxisAlignment.END,
                     ),
                 ],
@@ -344,39 +338,17 @@ class RecoveryApp:
             self.port_field.value = event.control.value or ""
             self.page.update()
 
-    def _detect_port(self, event) -> None:
-        if self.detect_button is not None:
-            self.detect_button.disabled = True
-            self.detect_button.content = "Waiting for cable..."
-        self._set_status("Connect the console cable now")
-        self.page.update()
-
-        thread = threading.Thread(target=self._detect_port_thread, daemon=True)
-        thread.start()
-
-    def _detect_port_thread(self) -> None:
-        port = find_new_serial_port(self.initial_ports, timeout=60.0)
-        self.page.run_thread(self._finish_port_detection, port)
-
-    def _finish_port_detection(self, port: Optional[str]) -> None:
-        if self.detect_button is not None:
-            self.detect_button.disabled = False
-            self.detect_button.content = "Detect connected cable"
-        if port:
-            if self.port_field is not None:
-                self.port_field.value = port
-            if self.port_dropdown is not None:
-                ports = get_available_serial_ports()
+    def _set_detected_port(self, port: str) -> None:
+        if self.port_field is not None:
+            self.port_field.value = port
+        if self.port_dropdown is not None:
+            options = self.port_dropdown.options or []
+            if not any(option.key == port for option in options):
                 self.port_dropdown.options = [
-                    ft.DropdownOption(key=item, text=item) for item in ports
+                    *options,
+                    ft.DropdownOption(key=port, text=port),
                 ]
-                self.port_dropdown.value = port
-            self._append_log(f"Detected new console port: {port}")
-            self._set_status(f"Console cable detected: {port}")
-        else:
-            self._append_log("No new port detected within 60 seconds.")
-            self._set_status("No new port detected")
-            self._refresh_manual_ports()
+            self.port_dropdown.value = port
         self.page.update()
 
     def _refresh_manual_ports(self) -> None:
@@ -386,10 +358,10 @@ class RecoveryApp:
         self.port_dropdown.options = [
             ft.DropdownOption(key=port, text=port) for port in ports
         ]
-        if ports and not self.port_dropdown.value:
-            self.port_dropdown.value = ports[0]
+        if self.port_dropdown.value not in ports:
+            self.port_dropdown.value = None
             if self.port_field is not None:
-                self.port_field.value = ports[0]
+                self.port_field.value = ""
 
     def _set_status(self, text: str) -> None:
         if self.status_text is not None:
@@ -477,7 +449,11 @@ class RecoveryApp:
         self.page.update()
 
         request = RecoveryRequest(
-            port=(self.port_field.value if self.port_field else "").strip(),
+            port=(
+                (self.port_field.value if self.port_field else "")
+                or (self.port_dropdown.value if self.port_dropdown else "")
+                or ""
+            ).strip(),
             model=(self.model_dropdown.value if self.model_dropdown else "").strip(),
             serial_number=(self.serial_field.value if self.serial_field else "").strip(),
             hostname=(self.hostname_field.value if self.hostname_field else "SW1").strip(),
@@ -496,15 +472,11 @@ class RecoveryApp:
         thread.start()
 
     def _validate_fields(self) -> bool:
-        port = (self.port_field.value if self.port_field else "").strip()
         hostname = (self.hostname_field.value if self.hostname_field else "").strip()
         username = (self.username_field.value if self.username_field else "").strip()
         enable_secret = (self.enable_field.value if self.enable_field else "")
         user_password = (self.password_field.value if self.password_field else "")
 
-        if not port:
-            self._show_error("Console port required", "Connect the cable or choose a serial port.")
-            return False
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", hostname):
             self._show_error(
                 "Invalid hostname",
@@ -546,8 +518,14 @@ class RecoveryApp:
                 self._append_console,
                 data,
             ),
+            on_port_detected=lambda port: self.page.run_thread(
+                self._set_detected_port,
+                port,
+            ),
         )
         result = workflow.run()
+        if not result.success and not request.port:
+            self.page.run_thread(self._refresh_manual_ports)
         self.page.run_thread(self._finish_workflow, result)
 
     def _confirm_model_match(self, model: str) -> None:
@@ -609,10 +587,10 @@ class RecoveryApp:
             self.start_button.disabled = False
             self.start_button.content = "Start recovery"
         if result.success:
-            self._set_status("Password reset successful and verified")
+            self._set_status("Password reset successful and verified; switch reloading")
             self._set_prompt(
-                "Password reset successful and verified: the saved configuration, "
-                "local username/password, and enable secret were all checked."
+                "Password reset successful and verified. The switch is reloading; "
+                "the serial connection has been closed."
             )
         else:
             status = (

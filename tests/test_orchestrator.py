@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 import serial
 
+import cisco_recovery.orchestrator as orchestrator
 from cisco_recovery.orchestrator import RecoveryRequest, RecoveryWorkflow
 from cisco_recovery.serial_io import SerialTimeoutError
 from tests.conftest import FakeSerialConnection
@@ -62,6 +63,8 @@ def _full_success_script():
         "SW1(config-line)#",
         "SW1(config-line)#",
         "SW1#",  # return to privileged mode
+        "System configuration has been modified. Save? [yes/no]:",
+        "Proceed with reload? [confirm]",
     ]
 
 
@@ -100,6 +103,7 @@ def test_full_workflow_success(request_factory):
     assert result.console_login_restored is True
     assert result.detected_model == "WS-C2960X-48LPS-L"
     assert result.detected_serial == "FCW1928A7W2"
+    assert conn.sent[-3:] == ["reload", "no", "\r"]
     assert conn.is_open is False  # closed in finally
 
 
@@ -120,6 +124,26 @@ def test_workflow_does_not_claim_success_without_user_login_prompt(request_facto
     assert result.enable_secret_verified is True
     assert "local username/password authentication" in result.error
     assert "login local" not in conn.sent
+    assert "reload" not in conn.sent
+
+
+def test_workflow_reports_verified_reset_if_reload_cannot_be_confirmed(request_factory):
+    responses = _full_success_script()[:-1] + ["Unexpected reload response"]
+    conn = FakeSerialConnection(responses)
+    workflow = RecoveryWorkflow(
+        request_factory(),
+        connection_factory=lambda port: conn,
+    )
+
+    result = workflow.run()
+
+    assert result.success is False
+    assert result.configuration_verified is True
+    assert result.user_password_verified is True
+    assert result.enable_secret_verified is True
+    assert "Password reset and verification succeeded" in result.error
+    assert "reload could not be confirmed" in result.error
+    assert conn.is_open is False
 
 
 def test_workflow_reports_mode_button_prompts(request_factory):
@@ -136,6 +160,62 @@ def test_workflow_reports_mode_button_prompts(request_factory):
 
     assert any("HOLD the Mode button" in p for p in prompts)
     assert any("RELEASE the Mode button" in p for p in prompts)
+
+
+def test_workflow_detects_new_port_before_opening_connection(
+    request_factory,
+    monkeypatch,
+):
+    conn = FakeSerialConnection(_full_success_script())
+    prompts = []
+    detection_timeouts = []
+    detected_ports = []
+    monkeypatch.setattr(orchestrator, "get_available_serial_ports", lambda: ["COM1"])
+
+    def find_port(existing, timeout):
+        detection_timeouts.append(timeout)
+        return "COM3"
+
+    monkeypatch.setattr(
+        orchestrator,
+        "find_new_serial_port",
+        find_port,
+    )
+    workflow = RecoveryWorkflow(
+        request_factory(port=""),
+        connection_factory=lambda port: conn,
+        on_prompt=prompts.append,
+        on_port_detected=detected_ports.append,
+    )
+
+    result = workflow.run()
+
+    assert result.success is True
+    assert workflow.request.port == "COM3"
+    assert detected_ports == ["COM3"]
+    assert detection_timeouts == [120.0]
+    assert any("Waiting for its console port" in prompt for prompt in prompts)
+    assert any("Console port COM3 found. RELEASE" in prompt for prompt in prompts)
+    assert not any("Boot loader detected. RELEASE" in prompt for prompt in prompts)
+
+
+def test_workflow_reports_port_detection_timeout_without_opening_connection(
+    request_factory,
+    monkeypatch,
+):
+    monkeypatch.setattr(orchestrator, "get_available_serial_ports", lambda: ["COM1"])
+    monkeypatch.setattr(orchestrator, "find_new_serial_port", lambda existing, timeout: None)
+    connection_requests = []
+    workflow = RecoveryWorkflow(
+        request_factory(port=""),
+        connection_factory=lambda port: connection_requests.append(port),
+    )
+
+    result = workflow.run()
+
+    assert result.success is False
+    assert "No new console port detected" in result.error
+    assert connection_requests == []
 
 
 def test_workflow_stops_when_recovery_disabled(request_factory):

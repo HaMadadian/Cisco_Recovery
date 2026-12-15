@@ -19,13 +19,20 @@ import serial
 from . import recovery_steps as steps
 from .exceptions import RecoveryError
 from .logger_setup import default_log_dir, rename_log_file, setup_logger
-from .serial_io import SerialConnection, SerialTimeoutError
+from .serial_io import (
+    SerialConnection,
+    SerialTimeoutError,
+    find_new_serial_port,
+    get_available_serial_ports,
+)
 
 ProgressCallback = Callable[[str], None]
 ConnectionFactory = Callable[[str], SerialConnection]
 SerialDataCallback = Callable[[str], None]
 ModelMatchCallback = Callable[[str], None]
 ModelMismatchCallback = Callable[[str, str], bool]
+PortDetectedCallback = Callable[[str], None]
+PORT_DETECTION_TIMEOUT = 120.0
 
 
 @dataclass
@@ -69,6 +76,7 @@ class RecoveryWorkflow:
         on_model_match: Optional[ModelMatchCallback] = None,
         on_model_mismatch: Optional[ModelMismatchCallback] = None,
         serial_data_callback: Optional[SerialDataCallback] = None,
+        on_port_detected: Optional[PortDetectedCallback] = None,
     ):
         self.request = request
         self._connection_factory = connection_factory or _default_connection_factory
@@ -76,6 +84,7 @@ class RecoveryWorkflow:
         self._on_model_match = on_model_match or (lambda model: None)
         self._on_model_mismatch = on_model_mismatch
         self._serial_data_callback = serial_data_callback
+        self._on_port_detected = on_port_detected
         self._log_dir = request.log_dir
         self.log: logging.Logger = setup_logger(
             model="temp",
@@ -85,17 +94,48 @@ class RecoveryWorkflow:
         )
 
     def run(self) -> RecoveryResult:
-        conn = self._connection_factory(self.request.port)
-        if self._serial_data_callback is not None and isinstance(conn, SerialConnection):
-            conn.on_data = self._serial_data_callback
+        auto_detect_port = not self.request.port
+        conn: Optional[SerialConnection] = None
         detected_model = detected_serial = ""
         try:
+            if auto_detect_port:
+                existing_ports = get_available_serial_ports()
+                self._on_prompt(
+                    "Press and HOLD the Mode button, then power on the switch. "
+                    "Waiting for its console port to appear..."
+                )
+                port = find_new_serial_port(
+                    existing_ports,
+                    timeout=PORT_DETECTION_TIMEOUT,
+                )
+                if port is None:
+                    raise RecoveryError(
+                        f"No new console port detected within "
+                        f"{PORT_DETECTION_TIMEOUT:g} seconds. Ensure the port was "
+                        "not already present when recovery started, or select an "
+                        "available port manually."
+                    )
+                self.request.port = port
+                if self._on_port_detected is not None:
+                    self._on_port_detected(port)
+                self._on_prompt(
+                    f"Console port {port} found. RELEASE the Mode button now."
+                )
+
+            conn = self._connection_factory(self.request.port)
+            if self._serial_data_callback is not None and isinstance(conn, SerialConnection):
+                conn.on_data = self._serial_data_callback
             conn.open()
             self.log.info("Serial port %s opened.", self.request.port)
 
-            self._on_prompt("Turn off the switch, then press and HOLD the Mode button, then power on the switch.")
+            if not auto_detect_port:
+                self._on_prompt(
+                    "Turn off the switch, then press and HOLD the Mode button, "
+                    "then power on the switch."
+                )
             steps.wait_for_rommon_prompt(conn, self.log)
-            self._on_prompt("Boot loader detected. RELEASE the Mode button now.")
+            if not auto_detect_port:
+                self._on_prompt("Boot loader detected. RELEASE the Mode button now.")
 
             steps.initialize_flash(conn, self.log)
             listing = steps.list_flash(conn, self.log)
@@ -195,6 +235,27 @@ class RecoveryWorkflow:
                         "console-line setting."
                     )
 
+            if success:
+                try:
+                    steps.reload_switch(conn, self.log)
+                except (SerialTimeoutError, serial.SerialException) as exc:
+                    message = (
+                        "Password reset and verification succeeded, but the switch "
+                        f"reload could not be confirmed: {exc}"
+                    )
+                    self.log.error(message)
+                    return RecoveryResult(
+                        success=False,
+                        detected_model=detected_model,
+                        detected_serial=detected_serial,
+                        login_verified=login_ok,
+                        configuration_verified=configuration_verified,
+                        user_password_verified=user_password_verified,
+                        enable_secret_verified=enable_secret_verified,
+                        console_login_restored=console_login_restored,
+                        error=message,
+                    )
+
             self.log.info("Recovery workflow finished. Success=%s", success)
             return RecoveryResult(
                 success=success,
@@ -243,11 +304,12 @@ class RecoveryWorkflow:
                 error=message,
             )
         finally:
-            try:
-                conn.close()
-                self.log.info("Serial port closed.")
-            except serial.SerialException as exc:
-                self.log.error("Failed to close serial port %s: %s", self.request.port, exc)
+            if conn is not None:
+                try:
+                    conn.close()
+                    self.log.info("Serial port closed.")
+                except serial.SerialException as exc:
+                    self.log.error("Failed to close serial port %s: %s", self.request.port, exc)
 
     def _warn_on_model_mismatch(self, detected_model: str) -> None:
         if detected_model and self.request.model and detected_model != self.request.model:
